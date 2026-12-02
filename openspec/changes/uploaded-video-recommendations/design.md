@@ -75,6 +75,10 @@ Write complete outputs through temporary files and atomic replacement, and mark 
 
 Send the transcript, subtitle cues, and selected frames with identifiers/timestamps in one evidence-grounded interpretation request. Use a configurable travel profile, with a restaurant-focused example. Keep invariant instructions for classification, uncertainty, claim attribution, evidence grounding, and Hebrew descriptions outside category customization.
 
+Deliver all selected frames through labeled contact sheets alongside the text in that single request. Each tile must show its original frame evidence identifier and actual video-relative timestamp. Retain the original sampled frames unchanged, and save each interpretation attempt's contact sheets and tile-to-frame mapping for inspection. Result evidence references continue to identify original frames, not newly invented sheet-level evidence.
+
+Generate sheets within the selected model's advertised image-count and per-image byte limits, including bundles at the 40-frame sampling cap. If all selected frames cannot fit within those limits, report an explicit interpretation-preparation error before a model request; do not silently omit frames or split interpretation into multiple requests. Contact-sheet layout and encoding are implementation details, but reduced small-text readability must be disclosed and evaluated on English/Hebrew names at maximum density.
+
 Copilot SDK is the first candidate, not a verified dependency commitment. Before coupling the application to it, check supported Python/runtime versions, account authentication, available vision models, image payload limits, structured response behavior, and observed usage on a representative bundle. Use a fresh isolated session per attempt, disable inherited agents/skills/MCP tools and built-in tool access, and deny tool permissions. Do not copy permissive SDK examples.
 
 The provider must receive only the intended evidence, not project files, credentials, or unrelated local context. Treat all video text and profile content as data/instructions bounded by the invariant contract; content in a reel must not grant permissions or trigger external actions.
@@ -102,6 +106,7 @@ Local speech recognition does not make the entire pipeline offline: interpretati
 - Local CPU transcription may be slow or inaccurate for Hebrew --> Benchmark representative short clips; adjust the local multilingual model before proposing a paid alternative.
 - SDK access, runtime compatibility, or image limits may block interpretation --> Run a bounded feasibility check first and stop explicitly if unsupported.
 - Uniform sampling may miss brief names --> Evaluate silent/text-led reels and report coverage limits; do not claim exhaustive extraction.
+- Contact-sheet resizing may obscure small names --> Preserve original frames, label every tile, and evaluate English/Hebrew legibility at maximum density; flag uncertainty rather than invent unreadable names.
 - Model output may be plausible but unsupported --> Require evidence references and manual real-video acceptance, not schema-only confidence.
 - Local bundles grow and may contain sensitive content --> Delete temporary media after success, disclose retained content, and document manual bundle deletion.
 - RTL/LTR names and descriptions may render awkwardly --> Use UTF-8 and inspect actual Hebrew output in the local terminal/text file.

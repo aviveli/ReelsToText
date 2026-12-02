@@ -4,9 +4,9 @@ Tasks target one evening-sized session or less, not guaranteed elapsed times. Co
 
 ## 1. Local foundation and feasibility
 
-- [ ] 1.1 Create the minimal Python package, isolated dependency manifest, CLI skeleton, pytest, and formatter/linter setup; verify installation, CLI help, and the initial tooling checks succeed.
-- [ ] 1.2 Verify actual local Python/FFmpeg support and run a bounded Copilot SDK text-plus-image experiment with restricted tools and isolated context; record supported versions, authentication method, vision model, structured-response behavior, and available usage metrics in local usage documentation, verifying an evidenced structured response and no tool execution. Stop and report incompatibility rather than switching billing providers.
-- [ ] 1.3 Introduce versioned evidence/result models and the narrow interpretation boundary; verify focused tests reject malformed schema, invalid evidence references, nonfinite/out-of-range timestamps, and recommendations with no supporting evidence.
+- [x] 1.1 Create the minimal Python package, isolated dependency manifest, CLI skeleton, pytest, and formatter/linter setup; verify installation, CLI help, and the initial tooling checks succeed.
+- [x] 1.2 Verify actual local Python/FFmpeg support and run a bounded Copilot SDK text-plus-image experiment with restricted tools and isolated context; record supported versions, authentication method, vision model, structured-response behavior, and available usage metrics in local usage documentation, verifying an evidenced structured response and no tool execution. Stop and report incompatibility rather than switching billing providers.
+- [x] 1.3 Introduce versioned evidence/result models and the narrow interpretation boundary; verify focused tests reject malformed schema, invalid evidence references, nonfinite/out-of-range timestamps, and recommendations with no supporting evidence.
 
 ## 2. Video intake and evidence collection
 
@@ -18,7 +18,7 @@ Tasks target one evening-sized session or less, not guaranteed elapsed times. Co
 
 ## 3. Interpretation and readable results
 
-- [ ] 3.1 Implement the tested Copilot SDK adapter with a fresh isolated session, disabled tool/context inheritance, denied permissions, configurable timeout, and at most one transient transport retry; verify mocked transport/timeout failures and a text-plus-frame request containing the intended evidence only.
+- [ ] 3.1 Implement the tested Copilot SDK adapter with a fresh isolated session, disabled tool/context inheritance, denied permissions, configurable timeout, and at most one transient transport retry; generate and retain labeled contact sheets and tile-to-original-frame mappings for one text-plus-image request within the selected model's advertised image-count/size limits. Verify mocked transport/timeout failures, intended-evidence-only requests, complete 40-frame coverage with original identifiers/timestamps, unchanged original frames, and explicit pre-request failure when all frames cannot fit; never silently drop frames.
 - [ ] 3.2 Add configurable default travel and restaurant-focused profiles plus invariant grounding/classification/Hebrew-output instructions; verify profile selection changes category instructions without removing evidence or uncertainty rules, and document profile editing.
 - [ ] 3.3 Connect interpretation to result validation and Hebrew text formatting; verify positive, negative/incidental, unnamed/ambiguous, missing-detail, creator-claim, and valid-empty fixtures produce the required output or explicit errors, with source spellings preserved and no raw JSON as the normal reply.
 - [ ] 3.4 Persist result/reply attempts and model/profile provenance with success marked only after both outputs are durable; verify a simulated write failure is not reported as success and earlier successful attempts remain unchanged.
@@ -31,7 +31,7 @@ Tasks target one evening-sized session or less, not guaranteed elapsed times. Co
 
 ## 5. End-to-end acceptance
 
-- [ ] 5.1 Run the integrated local CLI on representative English, Hebrew, mixed-language, silent/text-led, negative/incidental, ambiguous-name, and no-recommendation videos; inspect saved evidence and Hebrew replies against the spec scenarios, recording extraction quality, limitations, runtime, and available provider usage without committing private media.
+- [ ] 5.1 Run the integrated local CLI on representative English, Hebrew, mixed-language, silent/text-led, negative/incidental, ambiguous-name, and no-recommendation videos; inspect saved evidence and Hebrew replies against the spec scenarios, including English/Hebrew name and label legibility in contact sheets at the 40-frame cap, recording extraction quality, sampling/resizing limitations, runtime, and available provider usage without committing private media.
 - [ ] 5.2 Run the complete focused test suite, formatter/linter checks, and an extraction-to-reinterpretation smoke check; verify no user-owned media is deleted, invalid model output remains an explicit failure, and all tracked tasks are demonstrably complete before presenting the slice.
 
 ## Workflow follow-up

@@ -14,6 +14,20 @@ The system SHALL control processing order, limits, timeouts, and retries in appl
 - **THEN** both evidence sources are provided to the interpretation step with their identifiers and timestamps
 - **AND** the model cannot invoke acquisition or research tools
 
+### Requirement: Complete contact-sheet delivery
+The system SHALL deliver every selected frame as labeled contact-sheet tiles within the selected model's advertised image-count and per-image size limits. Tiles MUST map to original evidence identifiers and video-relative timestamps; result references MUST identify original frames. Originals SHALL remain unchanged, and each attempt's sheets/mapping SHALL be retained. Resizing-related small-text readability limits MUST be disclosed.
+
+#### Scenario: Frame count exceeds individual attachment capacity
+- **WHEN** a bundle contains 40 selected frames and the model accepts fewer than 40 image attachments
+- **THEN** one interpretation request includes the collected text and contact sheets representing every selected frame within the model's advertised image limits
+- **AND** every tile shows its original frame evidence identifier and timestamp, with the mapping and sheets retained for inspection
+- **AND** original frames remain unchanged and result references identify original frame evidence
+
+#### Scenario: Contact sheets cannot fit model limits
+- **WHEN** all selected frames cannot be encoded into contact sheets within the selected model's advertised limits
+- **THEN** interpretation preparation fails explicitly before a model request
+- **AND** no selected frames are silently omitted
+
 ### Requirement: Configurable extraction profile
 The system SHALL accept an editable extraction profile defining recommendation categories and interpretation instructions, with travel recommendations as the default. Profile changes MUST preserve evidence, validation, and Hebrew-output requirements.
 
