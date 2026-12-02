@@ -1,0 +1,85 @@
+# Spec Delta
+
+## Purpose
+
+Provide bounded local video processing and inspectable, timestamped evidence without deleting user-owned source media.
+
+## ADDED Requirements
+
+### Requirement: Bounded local video intake
+The system SHALL accept a readable local video with a finite positive duration of at most 180 seconds. It MUST reject invalid or longer inputs before transcription or interpretation, without silently truncating them.
+
+#### Scenario: Accepted duration boundary
+- **WHEN** a readable video has a duration of exactly 180 seconds
+- **THEN** it is accepted for evidence collection
+
+#### Scenario: Video exceeds the limit
+- **WHEN** a video's duration exceeds 180 seconds
+- **THEN** processing stops with a clear duration-limit error before model calls
+
+#### Scenario: Invalid source
+- **WHEN** the source is missing, unreadable, undecodable, or has no valid positive duration
+- **THEN** processing stops with an explicit input error and no successful result
+
+### Requirement: Timestamped speech evidence
+The system SHALL use local speech recognition first for English, Hebrew, and mixed English/Hebrew audio. Speech evidence MUST retain original-language text and video-relative timestamps. A missing audio stream SHALL be recorded as absent evidence, not a transcription failure.
+
+#### Scenario: Mixed-language speech
+- **WHEN** a supported video contains English and Hebrew speech
+- **THEN** transcription is attempted locally and its segments retain video-relative start and end timestamps
+
+#### Scenario: Silent video
+- **WHEN** a video has no audio stream or no recognized speech
+- **THEN** the bundle records that condition and visual processing continues
+
+### Requirement: Separate subtitle evidence
+The system SHALL collect supported embedded or explicitly supplied subtitle tracks as timestamped evidence separate from speech recognition. Burned-in captions MUST be treated as image content, not assumed to be an available subtitle track.
+
+#### Scenario: Subtitle track is available
+- **WHEN** a supported subtitle track accompanies the video
+- **THEN** its cues are retained separately with their timestamps and source type
+
+#### Scenario: Only burned-in captions exist
+- **WHEN** captions are visible in the video but no subtitle track is available
+- **THEN** the absence of a separate track is recorded and frames remain available for interpretation
+
+### Requirement: Visual coverage independent of speech
+The system SHALL collect timestamped frames across the video's timeline, including silent sections, under a documented sampling policy and finite frame-count limit. It MUST disclose that sampling can miss brief visual content.
+
+#### Scenario: Silent section includes a place name
+- **WHEN** a video includes a silent section within the sampling coverage
+- **THEN** frame selection does not exclude that section because no speech was detected
+- **AND** selected frames retain timestamps and stable evidence identifiers
+
+### Requirement: Inspectable evidence bundle
+The system SHALL retain a local run bundle containing source identity, duration, transcript segments, subtitle cues when available, selected frames, and evidence identifiers. An optional source URL MUST be preserved as provenance only, not fetched by this slice.
+
+#### Scenario: Evidence is collected successfully
+- **WHEN** evidence collection completes
+- **THEN** the retained bundle permits inspection of the collected text and frames without the original video
+- **AND** source identity and any supplied source URL remain available
+
+### Requirement: Safe temporary media cleanup
+After validated results and the readable reply are durably written, the system SHALL delete application-owned temporary video copies and extracted audio. It MUST preserve user-supplied files and retained evidence. A cleanup failure MUST be reported separately from extraction success.
+
+#### Scenario: Successful run
+- **WHEN** a run finishes writing its validated results and reply
+- **THEN** its application-owned temporary video and audio are removed
+- **AND** the original input file, supplied subtitle file, and retained evidence remain unchanged
+
+#### Scenario: Processing fails
+- **WHEN** processing fails before durable successful output
+- **THEN** the failed stage and remaining temporary-data location are reported
+- **AND** the application does not label the run successful or delete user-owned files
+
+#### Scenario: Cleanup fails
+- **WHEN** validated outputs are saved but temporary media cannot be removed
+- **THEN** the system explicitly reports that extraction succeeded and cleanup remains incomplete
+
+### Requirement: Explicit processing failures
+The system SHALL report failed evidence-processing stages, including missing tools and transcription errors. It MUST NOT silently replace an unsuccessful required stage with empty evidence or switch to a separately billed speech API without approval.
+
+#### Scenario: Transcription fails
+- **WHEN** an audio-bearing video cannot be transcribed because the recognizer or its dependencies fail
+- **THEN** the run reports a transcription failure rather than claiming there was no speech
+- **AND** no paid transcription provider is invoked automatically
