@@ -18,6 +18,7 @@ speech = [
 ]
 copilot = [
     "microsoft-copilot-sdk==2.0.3",
+    "Pillow>=11,<13",
 ]
 dev = [
     "pytest>=8",
@@ -29,6 +30,9 @@ reels-to-text = "reels_to_text.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+reels_to_text = ["*.profile.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

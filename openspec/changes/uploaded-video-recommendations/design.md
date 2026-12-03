@@ -168,3 +168,24 @@ Explore saving effort when captions faithfully reproduce speech, especially when
 - A short speech sample can suggest agreement, not prove a whole-video match. Comparing against a full transcript has already incurred transcription cost; distinguish first-pass savings from downstream deduplication and reuse.
 - Without a text track, explore caption-change detection and selective visual recognition, retaining reusable text and approximate display times. Burned-in captions cannot become text without initial image analysis; speech alone does not establish their exact wording or display timing.
 - Preserve provenance, citation identifiers, conflicts, and visual coverage for maps/signs or other extra information. Measure missed details, name accuracy, CPU/runtime, and interpretation usage against the baseline. Agree on quality rules and tradeoffs with the user before implementation.
+
+### Future extension: private Telegram interface
+
+Make Telegram the next user-interface milestone after the local extraction flow is proven. This is a separate follow-on change, not an acceptance requirement for the current CLI slice, and does not depend on Instagram carousel or Facebook post support.
+
+- Provide a private bot for sending videos or links from a phone and receiving concise, readable Hebrew recommendations rather than raw JSON.
+- Run the backend locally first; consider cloud deployment only after the local tool works well. Telegram exchanges messages with the application, not runs the extraction pipeline itself.
+- Start with uploaded videos, then add best-effort Instagram link acquisition with a clear video-upload fallback. A shared link does not guarantee access to the underlying video; never present thumbnail-only processing as full-video extraction.
+- Check Telegram file limits when designing uploads, restrict bot access to the authorized user, and keep bot credentials out of evidence bundles and ordinary logs.
+- Add saved trip/destination lists and offline-readable text export in subsequent changes without delaying the first working Telegram extraction flow.
+
+### Future extension: Instagram carousels and Facebook posts
+
+Extend recommendation extraction beyond videos in a separate follow-on change. This is a future direction, not an approved acquisition/authentication architecture or an acceptance requirement for the current local-video slice.
+
+- Support Instagram image-carousel posts: combine the post caption with text and visual details across all slides, preserving slide order and the context of recommendations spanning multiple pictures.
+- Support Facebook recommendations from post text and attached pictures, including posts whose recommendation details appear only as text inside images.
+- Preserve separate provenance for post text and each slide/image. Cite stable slide/image identifiers rather than inventing video timestamps. Reuse evidence grounding, uncertainty handling, Hebrew output, and retained-evidence/reinterpretation principles; define any new evidence contracts in the follow-on change.
+- Some Facebook posts may be in private groups and require user login plus existing group access. Evaluate supported, platform-permitted authenticated access without bypassing restrictions. Keep credentials and session tokens out of retained bundles, logs, and model inputs.
+- Disclose remote processing of private-group text/images and obtain explicit consent before sending that content to an interpretation provider.
+- Decide acquisition and authentication details with the user before implementation, including evaluation of a manual text/image upload fallback when direct access is unavailable.

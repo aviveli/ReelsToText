@@ -3,8 +3,10 @@
 Local, evidence-backed extraction of travel recommendations from short videos.
 Implementation is in progress: local input validation, timestamped frame sampling,
 local multilingual transcription, subtitle/description collection, retained
-evidence bundles, and validated data contracts are available.
-Recommendation interpretation and re-interpretation commands are not implemented yet.
+evidence bundles, validated data contracts, retained contact sheets, an isolated
+Copilot SDK adapter, and validated Hebrew recommendation replies are available
+through extraction and retained-bundle re-interpretation commands. Automatic
+post-success media cleanup and real-video acceptance remain pending.
 
 ## Development setup (PowerShell)
 
@@ -19,6 +21,62 @@ python -m venv .venv
 
 The package requires Python 3.11 or newer. Dependencies are isolated in `.venv`;
 the optional `copilot` extra pins the SDK used for feasibility checks.
+
+## Extraction and re-interpretation
+
+Complete the local speech-model setup and enable FFmpeg as described below.
+Use an **already authenticated** Copilot home; the verified local setup uses
+`.tools\copilot-home`. These commands send selected text and frame images,
+including supplied/retained post descriptions, to Copilot and consume provider
+usage. They do not download media, follow evidence links, or fetch source URLs.
+
+```powershell
+$copilotHome = '.tools\copilot-home'
+.\.venv\Scripts\reels-to-text.exe extract 'C:\videos\my reel.mp4' `
+  --output '.tools\runs' --model '.tools\speech-models\ivrit-turbo' --language he `
+  --description-file 'C:\videos\my reel.description' `
+  --source-url 'https://example.invalid/reel/example/' `
+  --copilot-home $copilotHome
+
+.\.venv\Scripts\reels-to-text.exe reinterpret '.tools\runs\run-<printed-unique-id>' `
+  --profile restaurants --copilot-home $copilotHome
+```
+
+Replace the run placeholder with the directory printed by `extract` (or an
+existing `collect-evidence` run). `extract` collects evidence into a new unique
+run, then interprets the committed bundle. Optional `--description-file`,
+`--subtitles`, and `--source-url`, plus frame/media/speech settings, match
+`collect-evidence`. `--model` is the **local speech-model directory**, required
+for extraction; `--copilot-model` is the **remote vision model**, defaulting to
+`claude-haiku-4.5` for both commands. `--interpretation-timeout` changes the
+finite positive 180-second interpretation deadline.
+
+Both commands accept `--profile travel` (default), `--profile restaurants`, or
+`--profile 'C:\profiles\my-dining.json'`. Invalid profiles fail explicitly, before
+extraction starts collecting media. A profile changes category guidance, not the
+evidence or invariant validation/Hebrew-output requirements.
+
+`reinterpret` reads only the retained manifest and frames, including description
+text already in the manifest. It requires no FFmpeg, speech model, original video,
+supplied subtitles, or original description file. The run can be relocated with
+its retained files. Each interpretation saves a new
+`RUN\attempts\attempt-<unique-id>` containing `result.json`, `reply.txt`,
+`attempt.json`, and contact sheets/mapping; prior attempts, frames, and the manifest
+remain unchanged. Supported legacy version-1 bundles also remain readable without
+rewriting their saved manifest.
+
+The normal standard output is the readable Hebrew reply, not JSON. Remote-data
+disclosure, saved locations, and diagnostics go to standard error. Invalid
+retained data, model output, or storage produces a nonzero exit without a normal
+reply or saved-success claim. If interpretation fails after collection, use the
+retained run with `reinterpret` rather than collecting the original again.
+**Temporary media is still retained**, even after success, until cleanup task 4.1.
+
+Python callers can use
+`await reinterpret_bundle(run_directory, settings=settings, profile=profile)`
+from `reels_to_text.extraction` to obtain the same `SavedRecommendationReply`.
+This is also a remote interpretation call, not offline inspection; use
+`inspect-bundle` for local-only viewing.
 
 ## Data contracts and interpretation boundary
 
@@ -55,8 +113,186 @@ validation cannot prove that a cited image/text supports a claim or that a
 description is good Hebrew.
 
 The standalone collection commands below produce evidence using these contracts.
-Recommendation interpretation and readable Hebrew replies are later tasks.
-Source URLs remain provenance, not fetch requests.
+The SDK adapter, contact-sheet preparation, and Hebrew reply path used by the CLI
+are described below. Source URLs remain provenance, not fetch requests.
+
+## Copilot interpretation adapter (library API)
+
+Install the `copilot` extra from the development setup above; it includes Pillow
+for image preparation. `CopilotInterpreter` in
+`src\reels_to_text\copilot_adapter.py` implements the `Interpreter` interface.
+`CopilotSettings` selects an existing authenticated Copilot home, the model
+(default `claude-haiku-4.5`), and a finite positive `timeout_seconds` (default 180).
+The adapter never signs in automatically or falls back to another provider.
+
+**Remote disclosure:** calling the adapter sends the selected text and derived
+frame images, including any supplied description, to Copilot and consumes provider
+usage. It is not offline. Only deliberately selected evidence should be submitted.
+Source media paths, hashes, source URLs, and description-file identities are not
+included in the request; URLs inside evidence remain untrusted text, not fetch
+instructions.
+
+`interpret_bundle(bundle, frame_root=..., profile=...)` prepares retained frames
+and text without reading original media or supplied description files; omission
+of `profile` selects travel. `interpret(request)` accepts already-prepared contact
+sheets. Both return raw structured output for the caller to validate with
+`validate_result`. For a normal reply, use the high-level
+`extract_recommendations` method described below instead. The raw methods retain
+provenance but leave attempts `unvalidated`, never successful. The CLI uses the
+high-level method instead.
+
+Every call uses a fresh temporary working/config directory and the restrictions
+verified in the feasibility check below. Before sending, runtime inspection must
+confirm no tools, instruction sources, agents, skills, plugins, or configured MCP
+servers. Permissions and pre-tool hooks deny access; an attempted permission/tool
+operation fails interpretation. A timeout aborts the active request and does not
+retry. Only a disconnected transport or exited runtime may receive one retry,
+using another fresh client/session. Setup and response waiting share the
+configurable deadline; cancellation also allows up to five seconds for abort.
+Model errors and invalid output are not transport retries.
+
+Image-count, byte, and MIME limits are read from the selected model, never assumed
+from the checkpoint below. Up to 40 frames are packed into labeled JPEG contact
+sheets, balancing frames across the advertised attachment count. With five images
+and 40 frames, this gives five sheets, each with eight tiles in a 3-by-3 grid.
+Each cell is 640 by 480 pixels, including a 48-pixel label strip; the image is
+aspect-preserving and never upscaled. Labels show original identifiers and
+video-relative seconds; the retained mapping preserves exact numeric timestamps.
+JPEG quality is tried at 90, 75, then 60 without further resolution reduction.
+If the supported layout/encoding cannot fit **every** frame, preparation fails
+before a request rather than dropping evidence or sending multiple requests.
+**Resizing and JPEG compression can obscure small English/Hebrew names**; original
+frames remain unchanged. Real-reel legibility acceptance is still task 5.1.
+
+The constructor's output directory receives a unique `attempt-*` subdirectory
+for each transport attempt. Before any model request it retains `sheet-001.jpg`
+(and subsequent sheets) plus `contact-sheets.json`, containing the selected model,
+advertised limits, and each sheet's row-major tile-to-original-frame
+identifier/timestamp mapping. Prebuilt PNG sheets keep their `.png` extension.
+Failures preserve partial preparation for inspection; no existing attempt is
+overwritten and no original frame is modified or deleted. These retained images
+can contain private content and should be kept outside Git.
+
+## Validated Hebrew replies (library API)
+
+`await adapter.extract_recommendations(bundle, frame_root=run_directory,
+profile=profile)` connects the SDK request to result validation and deterministic
+Hebrew formatting. Omit `profile` to select travel. It returns
+`SavedRecommendationReply` (a `RecommendationReply` subclass), with the validated
+structured result in `.result`, normal readable text in `.reply_he`, and the saved
+location in `.attempt_directory`. It returns only after durable result/reply
+publication and success status, not merely after receiving model output. This
+method sends evidence to Copilot, with the remote-data disclosure above.
+
+The renderer in `src\reels_to_text\rendering.py` also exposes
+`validate_and_render(raw_json, bundle)` for local formatting of an existing
+response. It checks the supported schema, evidence identifiers, citation types,
+and timestamp bounds before building any reply. Malformed results, invented
+identifiers, or timestamps attached to descriptions are explicit errors, never
+empty extraction. Validation/formatting failures do not trigger transport retries.
+
+Replies preserve supplied name spellings, use a Hebrew unnamed-recommendation
+label when the name is null, show uncertainty notes, and omit absent optional
+details. Video citations show their source kind, video-relative time (rounded to
+milliseconds), and original evidence identifier. Description citations instead
+show a Hebrew supplied-post-description label without a fabricated video time.
+Each recommendation and detail is attributed according to its own cited sources;
+conflicting video/description support retains both sources and uncertainty.
+Replies include source-claim attribution and a not-externally-verified disclaimer,
+plus the source URL or, if absent, local source identity. A valid empty result
+produces an explicit Hebrew no-positive-recommendations message.
+
+English-only descriptions, detail labels, or uncertainty notes raise
+`ReplyFormattingError` rather than becoming the normal Hebrew reply. This is a
+Hebrew-letter-presence check, **not proof of language quality or factual grounding**.
+Classification and semantic accuracy still depend on the model following the
+invariant instructions; deterministic fixtures check the response-to-reply path,
+while real-video/model quality acceptance remains task 5.1. Existing supported
+version-1 contracts retain timed-only semantics and are not rewritten.
+
+### Durable interpretation attempts
+
+Each unique `attempt-*` directory retains its own contact sheets/mapping plus:
+
+| File | Content |
+| --- | --- |
+| `attempt.json` | Versioned status, selected model, complete profile snapshot, effective profile/system instructions, and failure stage/type when applicable. |
+| `result.json` | Validated structured extraction result, without the reply wrapper. |
+| `reply.txt` | The separate readable Hebrew reply, encoded as UTF-8. |
+
+Model settings and profiles are snapshotted before asynchronous interpretation.
+Raw-instruction calls record those instructions with a null structured profile.
+Authentication homes, credentials, and raw SDK diagnostics are not copied into
+attempt metadata. Retained profiles, evidence, and replies may contain private
+content; keep the output directory outside Git.
+
+Outputs are written to exclusive temporary files, flushed and `fsync`ed, then
+atomically replaced. The canonical `attempt.json` is committed as `succeeded`
+**last**, after both outputs are committed; a valid empty extraction follows the
+same rule. Only that canonical success status denotes a completed extraction:
+`pending`, `unvalidated`, partial output files, and `*.pending` files do not.
+Failed attempts record their failure stage and exception type, not provider error
+text, and never replace earlier successful attempts.
+
+Storage failures raise `AttemptStorageError` with the retained location and never
+retry the model or return success. If storage also prevents recording failure,
+that status-write failure is explicit; an incomplete attempt remains for
+inspection. Transport retries have separate attempt directories and statuses.
+No media is deleted here; automatic cleanup remains a subsequent task.
+
+## Extraction profiles
+
+`load_profile()` from `reels_to_text.profiles` selects the bundled **travel**
+profile. `load_profile("restaurants")` selects the dining-focused alternative.
+The bundled editable examples are `src\reels_to_text\travel.profile.json` and
+`src\reels_to_text\restaurants.profile.json`; both are included in installed
+packages. For personal changes, copy an example to your own UTF-8 JSON file
+(an optional UTF-8 BOM is accepted), then load that local path:
+
+```python
+from pathlib import Path
+from reels_to_text.profiles import load_profile
+
+default_profile = load_profile()
+dining_profile = load_profile("restaurants")
+custom_profile = load_profile(Path(r"C:\profiles\my-dining.json"))
+```
+
+Only the first two calls above use bundled names. Any other selection is a local
+file path, never a URL to fetch. A profile has exactly these required fields:
+
+```json
+{
+  "name": "my-dining",
+  "categories": ["restaurant", "cafe", "bakery"],
+  "instructions": "Focus on recommended dining places and their evidenced signature dishes."
+}
+```
+
+Edit `categories` and `instructions` to change the extraction focus. The name,
+instructions, and each category must be nonblank strings, and at least one
+category is required. Invalid JSON, unsupported fields, missing/unreadable files,
+or invalid UTF-8 raise `ProfileError`; there is no silent fallback to travel.
+Loading a profile neither changes the file nor contacts a model.
+
+Pass the loaded object as `profile=dining_profile` or `profile=custom_profile`
+to `await adapter.interpret_bundle(bundle, frame_root=run_directory, profile=...)`
+inside an async caller. This is a remote model call with the disclosure above,
+not a local profile-inspection operation. The existing raw `profile_instructions`
+argument remains available for compatibility, but cannot be combined with
+`profile`.
+
+Profiles only control category selection and focus. Every request keeps the same
+application-owned system instructions in `interpretation.py`: use all supplied
+evidence; exclude negative/incidental mentions; allow valid empty extraction;
+require grounded timed video/untimed description citations; preserve uncertain
+or conflicting names; attribute creator claims to their actual source; and write
+Hebrew descriptions, detail labels, and uncertainty notes while preserving
+evidenced name spellings. Category selection does **not** filter evidence out of
+the request or change its result schema, tool permissions, or validation rules.
+Conflicting profile instructions have no authority to override these rules.
+These are model instructions, not proof of semantic correctness; result
+validation and real-video quality evaluation remain necessary.
 
 ## Project-local FFmpeg
 
@@ -364,6 +600,14 @@ run-<unique-id>\
     audio.wav
     speech-request.json
     speech-response.json
+  attempts\                        (after extraction/re-interpretation)
+    attempt-<unique-id>\
+      attempt.json
+      result.json
+      reply.txt
+      contact-sheets.json
+      sheet-001.jpg
+      ...
 ```
 
 The manifest envelope has `manifest_version: 1`, a `bundle` using evidence
@@ -473,8 +717,8 @@ timestamp, and returned a Hebrew description validated against the response
 schema. `cost` is the SDK-reported metric, not a verified dollar amount or a
 promise of free usage. The image limits above are advertised capabilities, not
 an empirical maximum-payload stress test. Available models advertised limits of
-1, 5, or 10 images per request: sending all of the planned maximum 40 frames as
-individual attachments requires a design decision before implementation.
+1, 5, or 10 images per request. The adapter now uses the approved contact-sheet
+approach above rather than sending 40 individual attachments.
 
 Copilot CLI supports browser/device-code sign-in with `copilot login`. It keeps
 account-selection state under `COPILOT_HOME` and normally stores credentials in the

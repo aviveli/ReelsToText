@@ -1,0 +1,12 @@
+{
+  "name": "restaurants",
+  "categories": [
+    "restaurant",
+    "cafe",
+    "bakery",
+    "bar",
+    "street_food",
+    "food_market"
+  ],
+  "instructions": "Focus on positively recommended places to eat or drink, including restaurants, cafes, bakeries, bars, street-food vendors, and food markets. Include evidenced recommended dishes or drinks as details of the associated place. Exclude unrelated sights, accommodation, transport, and other non-dining recommendations."
+}

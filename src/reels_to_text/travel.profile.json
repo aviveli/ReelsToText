@@ -1,0 +1,16 @@
+{
+  "name": "travel",
+  "categories": [
+    "restaurant",
+    "cafe",
+    "bar",
+    "attraction",
+    "activity",
+    "accommodation",
+    "destination",
+    "transport",
+    "shopping",
+    "other_travel"
+  ],
+  "instructions": "Find useful positive travel recommendations across dining, sights, activities, stays, destinations, transport, and shopping. Include relevant recommendations supported by video evidence or the supplied post description. Use other_travel for an evidenced travel recommendation that does not fit another listed category."
+}

@@ -359,3 +359,74 @@ def test_invalid_description_is_nonzero_and_never_reported_as_absent(monkeypatch
     assert not output.out
     assert "failed at description:" in output.err
     assert source.read_bytes() == b"\xff"
+
+
+def test_extract_rejects_bad_profile_before_collection(monkeypatch, tmp_path, capsys):
+    def never_collect(*args, **kwargs):
+        pytest.fail("Invalid profiles must not start media processing.")
+
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", never_collect)
+    assert (
+        main(
+            [
+                "extract",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-speech-model",
+                "--copilot-home",
+                str(tmp_path),
+                "--profile",
+                str(tmp_path / "missing-profile.json"),
+            ]
+        )
+        == 1
+    )
+    output = capsys.readouterr()
+    assert not output.out
+    assert "Profile selection failed" in output.err
+
+
+def test_reinterpret_load_failure_is_nonzero_without_starting_provider(
+    monkeypatch, tmp_path, capsys
+):
+    def never_start(*args, **kwargs):
+        pytest.fail("An invalid retained bundle must not start Copilot.")
+
+    monkeypatch.setattr("reels_to_text.extraction.CopilotInterpreter", never_start)
+    assert main(["reinterpret", str(tmp_path), "--copilot-home", str(tmp_path)]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "Evidence loading failed at storage:" in output.err
+    assert "Result and reply saved" not in output.err
+
+
+def test_extract_collection_failure_does_not_start_interpretation(monkeypatch, tmp_path, capsys):
+    def fail_collection(*args, **kwargs):
+        raise MediaStageError("transcription", f"Failed; run remains at {tmp_path}.")
+
+    async def never_interpret(*args, **kwargs):
+        pytest.fail("Failed evidence collection must not start interpretation.")
+
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", fail_collection)
+    monkeypatch.setattr("reels_to_text.cli.reinterpret_bundle", never_interpret)
+    assert (
+        main(
+            [
+                "extract",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-speech-model",
+                "--copilot-home",
+                str(tmp_path),
+            ]
+        )
+        == 1
+    )
+    output = capsys.readouterr()
+    assert not output.out
+    assert "failed at transcription:" in output.err
+    assert str(tmp_path) in output.err

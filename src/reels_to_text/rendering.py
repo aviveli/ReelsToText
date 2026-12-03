@@ -1,0 +1,121 @@
+"""Validated Hebrew replies, without converting invalid output into empty extraction."""
+
+from reels_to_text.interpretation import InterpretationError, validate_result
+from reels_to_text.models import (
+    Citation,
+    Contract,
+    EvidenceBundle,
+    EvidenceReference,
+    ExtractionResult,
+    Text,
+    UntimedEvidenceReference,
+)
+
+_SOURCE_LABELS = {
+    "speech": "\u05d3\u05d9\u05d1\u05d5\u05e8",
+    "embedded_subtitle": (
+        "\u05db\u05ea\u05d5\u05d1\u05d9\u05d5\u05ea \u05de\u05e9\u05d5\u05d1\u05e6\u05d5\u05ea"
+    ),
+    "supplied_subtitle": (
+        "\u05db\u05ea\u05d5\u05d1\u05d9\u05d5\u05ea \u05e9\u05e1\u05d5\u05e4\u05e7\u05d5"
+    ),
+    "frame": "\u05ea\u05de\u05d5\u05e0\u05d4",
+    "post_description": (
+        "\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e4\u05d5\u05e1\u05d8 "
+        "\u05e9\u05e1\u05d5\u05e4\u05e7"
+    ),
+}
+_VIDEO = "\u05d4\u05e1\u05e8\u05d8\u05d5\u05df"
+_DESCRIPTION = _SOURCE_LABELS["post_description"]
+_ACCORDING_TO = "\u05dc\u05e4\u05d9"
+_SOURCES = "\u05de\u05e7\u05d5\u05e8\u05d5\u05ea"
+_UNCERTAINTY = "\u05d0\u05d9-\u05d5\u05d3\u05d0\u05d5\u05ea"
+_UNNAMED = "\u05d4\u05de\u05dc\u05e6\u05d4 \u05dc\u05dc\u05d0 \u05e9\u05dd"
+_EMPTY = (
+    "\u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d5 \u05d4\u05de\u05dc\u05e6\u05d5\u05ea "
+    "\u05d7\u05d9\u05d5\u05d1\u05d9\u05d5\u05ea \u05d1\u05e8\u05d0\u05d9\u05d5\u05ea "
+    "\u05e9\u05e0\u05d0\u05e1\u05e4\u05d5."
+)
+_DISCLAIMER = (
+    "\u05d4\u05de\u05d9\u05d3\u05e2 \u05de\u05d9\u05d5\u05d7\u05e1 "
+    "\u05dc\u05de\u05e7\u05d5\u05e8\u05d5\u05ea "
+    "\u05e9\u05e1\u05d5\u05e4\u05e7\u05d5 \u05d5\u05dc\u05d0 \u05d0\u05d5\u05de\u05ea "
+    "\u05d7\u05d9\u05e6\u05d5\u05e0\u05d9\u05ea; \u05d0\u05d9\u05df \u05dc\u05e8\u05d0\u05d5\u05ea "
+    "\u05d1\u05d5 \u05de\u05d9\u05d3\u05e2 \u05e2\u05e1\u05e7\u05d9 \u05e2\u05d3\u05db\u05e0\u05d9 "
+    "\u05de\u05d0\u05d5\u05de\u05ea."
+)
+
+
+class ReplyFormattingError(InterpretationError):
+    """Validated structure cannot be presented as the required Hebrew reply."""
+
+
+class RecommendationReply(Contract):
+    result: ExtractionResult
+    reply_he: Text
+
+
+def _require_hebrew(text: str, field: str) -> None:
+    if not any("\u05d0" <= character <= "\u05ea" for character in text):
+        raise ReplyFormattingError(f"Expected Hebrew text in {field}; no reply was produced.")
+
+
+def _timestamp(seconds: float) -> str:
+    minutes, remainder = divmod(round(seconds * 1000), 60_000)
+    whole_seconds, milliseconds = divmod(remainder, 1000)
+    suffix = f".{milliseconds:03d}" if milliseconds else ""
+    return f"{minutes:02d}:{whole_seconds:02d}{suffix}"
+
+
+def _attribution(refs: list[Citation]) -> str:
+    timed = any(isinstance(ref, EvidenceReference) for ref in refs)
+    untimed = any(isinstance(ref, UntimedEvidenceReference) for ref in refs)
+    if timed and untimed:
+        source = f"{_VIDEO} \u05d5{_DESCRIPTION}"
+    else:
+        source = _VIDEO if timed else _DESCRIPTION
+    return f"{_ACCORDING_TO} {source}"
+
+
+def validate_and_render(raw: str, bundle: EvidenceBundle) -> RecommendationReply:
+    """Validate first, then render names, claims, uncertainty, and actual citation types."""
+    result = validate_result(raw, bundle)
+    evidence_by_id = {item.id: item for item in bundle.evidence}
+
+    def citations(refs: list[Citation]) -> str:
+        labels = []
+        for ref in refs:
+            label = _SOURCE_LABELS[evidence_by_id[ref.evidence_id].kind]
+            if isinstance(ref, EvidenceReference):
+                label += f" {_timestamp(ref.timestamp_seconds)}"
+            labels.append(f"{label} [{ref.evidence_id}]")
+        return "; ".join(dict.fromkeys(labels))
+
+    lines: list[str] = []
+    for index, recommendation in enumerate(result.recommendations, 1):
+        _require_hebrew(recommendation.description_he, "description_he")
+        lines.extend(
+            [
+                f"{index}. {recommendation.name if recommendation.name is not None else _UNNAMED}",
+                f"{_attribution(recommendation.evidence_refs)}: {recommendation.description_he}",
+                f"{_SOURCES}: {citations(recommendation.evidence_refs)}",
+            ]
+        )
+        for detail in recommendation.details:
+            _require_hebrew(detail.label_he, "label_he")
+            lines.append(
+                f"{detail.label_he}: {detail.value} "
+                f"({_attribution(detail.evidence_refs)}; {citations(detail.evidence_refs)})"
+            )
+        for note in recommendation.uncertainty_notes:
+            _require_hebrew(note, "uncertainty_notes")
+            lines.append(f"{_UNCERTAINTY}: {note}")
+        lines.append("")
+
+    if not result.recommendations:
+        lines.extend([_EMPTY, ""])
+    source = bundle.source.url if bundle.source.url is not None else bundle.source.path
+    lines.append(f"\u05de\u05e7\u05d5\u05e8: {source}")
+    if result.recommendations:
+        lines.extend(["", _DISCLAIMER])
+    return RecommendationReply(result=result, reply_he="\n".join(lines))
