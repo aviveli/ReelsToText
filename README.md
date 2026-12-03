@@ -5,8 +5,8 @@ Implementation is in progress: local input validation, timestamped frame samplin
 local multilingual transcription, subtitle/description collection, retained
 evidence bundles, validated data contracts, retained contact sheets, an isolated
 Copilot SDK adapter, and validated Hebrew recommendation replies are available
-through extraction and retained-bundle re-interpretation commands. Automatic
-post-success media cleanup and real-video acceptance remain pending.
+through extraction and retained-bundle re-interpretation commands, with safe
+post-success temporary-media cleanup. Real-video acceptance remains pending.
 
 ## Development setup (PowerShell)
 
@@ -21,6 +21,30 @@ python -m venv .venv
 
 The package requires Python 3.11 or newer. Dependencies are isolated in `.venv`;
 the optional `copilot` extra pins the SDK used for feasibility checks.
+
+For extraction, also install the `speech` extra and download a local multilingual
+model using the commands under **Local multilingual speech**. Enable FFmpeg
+using **Project-local FFmpeg** (or install FFmpeg/ffprobe on PATH). All examples
+run from the repository root; replace `C:\videos\...` with your own supplied files.
+
+### Copilot authentication
+
+Interpretation requires Copilot access and an installed Copilot CLI. Sign in
+interactively once, using a separate home outside run bundles:
+
+```powershell
+$env:COPILOT_HOME = Join-Path $PWD '.tools\copilot-home'
+copilot login
+```
+
+Complete the browser flow; `copilot login --device-code` is the alternative.
+The adapter uses that same directory via `--copilot-home` and never signs in or
+changes providers automatically. An existing authenticated home can be used
+instead. Credentials normally remain in the OS credential store; the CLI may
+fall back to plaintext configuration if secure storage is unavailable. Keep the
+home private, out of source control, and separate from any run you might share or
+delete. Do not put tokens in profiles, descriptions, command arguments, or logs.
+Ignored `.tools` content is still private data, not encrypted storage.
 
 ## Extraction and re-interpretation
 
@@ -70,13 +94,85 @@ disclosure, saved locations, and diagnostics go to standard error. Invalid
 retained data, model output, or storage produces a nonzero exit without a normal
 reply or saved-success claim. If interpretation fails after collection, use the
 retained run with `reinterpret` rather than collecting the original again.
-**Temporary media is still retained**, even after success, until cleanup task 4.1.
+After durable success, both commands remove only explicitly recorded, owned
+temporary video/audio files. See **Media lifecycle and diagnostics** below.
 
 Python callers can use
 `await reinterpret_bundle(run_directory, settings=settings, profile=profile)`
 from `reels_to_text.extraction` to obtain the same `SavedRecommendationReply`.
 This is also a remote interpretation call, not offline inspection; use
-`inspect-bundle` for local-only viewing.
+`inspect-bundle` for local-only viewing. After saved success it performs the same
+cleanup as the CLI; `.cleanup_errors` lists any cleanup failures separately from
+the durable `.result`, `.reply_he`, and `.attempt_directory`.
+
+## Media lifecycle and diagnostics
+
+| Outcome | CLI behavior and retained data |
+| --- | --- |
+| Durable extraction, including a valid empty result | Exit 0; Hebrew reply on stdout; saved attempt location and cleanup outcome on stderr. Only recorded owned temporary video/audio is removed. |
+| Evidence collection only (`collect-evidence` or `transcribe`) | Temporary audio remains: there is no validated result/reply yet. Use `reinterpret` after bundle collection to finish. |
+| Processing, interpretation, validation, or storage failure | Exit 1; failed stage and retained run/temporary-media location on stderr when a workspace exists; no successful reply. Media remains for inspection. Argument errors exit 2 before processing. |
+| Saved extraction but incomplete cleanup | Exit 2 **with the saved Hebrew reply**; stderr explicitly distinguishes extraction success from cleanup errors and names remaining targets. The attempt stays `succeeded`; do not rerun paid interpretation merely to retry deletion. |
+
+Cleanup never recursively scans/deletes a directory. New manifests list explicit
+audio/video targets in `collection.temporary_media`; older manifests' recorded
+`collection.speech.temporary_audio_path` remains supported. Targets must be direct
+files in that run's `temporary-media` directory. Linked/reparse-point paths,
+multiply linked files, escaping paths, supplied inputs, and retained frames are
+refused. The current collector reads the original video directly, so it creates
+no video copy; recorded application-owned video copies follow the same policy.
+Missing targets are already clean. Unregistered files are never cleanup targets.
+
+Original video, supplied subtitles/descriptions, manifest text, sampled frames,
+contact sheets/mappings, earlier attempts, and saved results/replies survive.
+`speech-request.json` and `speech-response.json` also remain as text diagnostics;
+they may contain local paths and transcripts, even after audio cleanup.
+The manifest records collection timings/settings and evidence statuses.
+`RUN\attempts\attempt-*\attempt.json` records interpretation status and, on
+failure, stage/type without raw provider errors. Partial `*.pending` files or
+outputs without canonical `succeeded` status are not completed results.
+There is no application log file by default: terminal diagnostics go to stderr.
+For local troubleshooting, redirect it deliberately (it can contain private paths):
+
+```powershell
+.\.venv\Scripts\reels-to-text.exe inspect-bundle '.tools\runs\run-<printed-unique-id>' `
+  2> '.tools\inspection.stderr.txt'
+```
+
+There is **no automatic expiry** of retained evidence, text diagnostics, replies,
+or failed media. Local ASR does not make interpretation offline: before each
+remote call, the CLI discloses that collected speech, subtitles, descriptions,
+and derived frame images go to Copilot and consume usage. Only submit content
+you intend to disclose. Source URLs are provenance only; links/instructions in
+descriptions authorize no fetching or external actions. Never include credentials
+in evidence; if you supply them as text/images, they become retained evidence.
+Authentication files and raw SDK diagnostics are not copied into run bundles.
+
+To discard retained data, first inspect the exact printed run directory. Delete
+only that application-owned run (including all of its attempts) using Explorer,
+or a fully resolved literal path, for example after replacing the placeholder:
+
+```powershell
+$runToDelete = (Resolve-Path -LiteralPath '.tools\runs\run-<printed-unique-id>').Path
+Get-ChildItem -LiteralPath $runToDelete
+Remove-Item -LiteralPath $runToDelete -Recurse -Confirm
+```
+
+Do not delete the repository, `.tools` root, Copilot home, user-input directories,
+or paths from source provenance. If cleanup alone failed, remove only the named
+owned media file after inspection instead of deleting the retained run.
+
+Operational verification on 2026-12-03 used only a one-second synthetic blue
+video with silent audio and a supplied test description. Live `extract`,
+`inspect-bundle --json`, and restaurant-profile `reinterpret` completed with
+durable replies, untimed Hebrew description attribution, and removed owned audio.
+An earlier provider-schema failure retained its audio until successful recovery.
+The restaurant attempt repeated the same recommendation four times, while travel
+returned it once: semantic quality/duplication remains part of task 5.1 acceptance,
+not evidence that extraction quality is complete. These were command/lifecycle
+checks, not a benchmark; total runtimes and provider usage were not recorded.
+Synthetic artifacts are under ignored `.tools\operation-check-20261203`, with a
+structured record at `.tools\evaluation\operation-check-20261203.json`.
 
 ## Data contracts and interpretation boundary
 
@@ -150,6 +246,12 @@ retry. Only a disconnected transport or exited runtime may receive one retry,
 using another fresh client/session. Setup and response waiting share the
 configurable deadline; cancellation also allows up to five seconds for abort.
 Model errors and invalid output are not transport retries.
+
+The SDK receives a JSON-schema dictionary with unsupported numeric bounds and
+string-length constraints expressed in descriptions rather than schema keywords.
+This avoids the selected provider rejecting Pydantic's `minimum`, `maximum`,
+or `minLength`. The complete local Pydantic contract still enforces those
+constraints after the response; invalid values never become saved success.
 
 Image-count, byte, and MIME limits are read from the selected model, never assumed
 from the checkpoint below. Up to 40 frames are packed into labeled JPEG contact
@@ -238,7 +340,9 @@ Storage failures raise `AttemptStorageError` with the retained location and neve
 retry the model or return success. If storage also prevents recording failure,
 that status-write failure is explicit; an incomplete attempt remains for
 inspection. Transport retries have separate attempt directories and statuses.
-No media is deleted here; automatic cleanup remains a subsequent task.
+The low-level adapter only publishes results; it does not delete media.
+`reinterpret_bundle` and the `extract`/`reinterpret` CLI orchestration perform
+post-success cleanup. Raw/unvalidated adapter calls never trigger it.
 
 ## Extraction profiles
 
@@ -441,7 +545,8 @@ normal output prints readable segments. Terminal/redirected output is UTF-8.
 These are independent evidence-stage commands, **not the full extraction
 pipeline or a saved evidence bundle**. Audio and worker request/response files
 remain for inspection, including after this standalone command succeeds;
-automatic post-result cleanup belongs to task 4.1. A failure identifies remaining
+post-result cleanup applies to integrated extraction/re-interpretation, not this
+standalone stage. A failure identifies remaining
 temporary media. Reusing an existing `temporary-media` directory is refused,
 never overwritten; use a different output directory for another attempt.
 
@@ -539,8 +644,8 @@ provenance. Without it, the command prints readable text labeled as untimed,
 user-supplied evidence. Neither input video nor description is modified or
 deleted. This command invokes no speech/interpretation model, creates no run
 bundle, and sends no description text to a remote service. Use `collect-evidence`
-below to retain the description alongside other evidence; integrated
-interpretation remains later work.
+below to retain the description alongside other evidence, or `extract` for the
+integrated remote interpretation and Hebrew reply.
 
 Focused checks cover omission, Hebrew/English text and paths, BOM/line-ending
 preservation, byte-size boundaries, read/encoding failures, and provenance/link
@@ -597,7 +702,7 @@ run-<unique-id>\
     frame-001.jpg
     ...
   temporary-media\                 (audio-bearing input only)
-    audio.wav
+    audio.wav                      (removed after durable extraction success)
     speech-request.json
     speech-response.json
   attempts\                        (after extraction/re-interpretation)
@@ -616,7 +721,8 @@ path/SHA-256 and optional URL, duration, all evidence identifiers, original-lang
 speech/subtitles, relative frame paths/timestamps, and complete untimed
 description text with its supplied-file path/hash/URL. Collection metadata records
 frame/speech settings, language/engine version, absent/no-speech/unsupported-track
-conditions, selected subtitle provenance, and stage wall times. The probe timing
+conditions, selected subtitle provenance, explicit temporary-media paths, and
+stage wall times. The probe timing
 includes input validation and decode; transcription includes audio preparation
 and fresh worker/model loading. These timings exclude imports, workspace creation,
 and final manifest commit; they are not full CLI measurements.
@@ -644,11 +750,11 @@ bundle. Failed/pending files remain for deliberate inspection.
 
 Bundles contain potentially private text, frames, source paths, and temporary
 speech data. `.tools\runs` is ignored; keep other output directories out of Git.
-There is **no automatic expiry or cleanup yet**: temporary audio and worker
-request/response files remain until the later lifecycle task is implemented.
-To discard a run, manually delete only its printed application-owned directory,
-not the user's original files. Collection success means evidence was saved, not
-that recommendations or a Hebrew reply have been generated.
+There is **no automatic expiry**. Collection alone retains temporary audio;
+successful extraction/re-interpretation removes registered media but retains
+worker text files. See **Media lifecycle and diagnostics** for failures, manual
+deletion, and privacy. Collection success means evidence was saved, not that
+recommendations or a Hebrew reply have been generated.
 
 Local retention experiment on the two supplied Hebrew reels:
 

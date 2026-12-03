@@ -43,6 +43,7 @@ class AttemptRecord(Contract):
 
 class SavedRecommendationReply(RecommendationReply):
     attempt_directory: Path
+    cleanup_errors: list[str] = Field(default_factory=list)
 
 
 def _write_atomic(directory: Path, filename: str, content: bytes) -> None:

@@ -43,17 +43,29 @@ def _interpret_run(run: Path, settings: CopilotSettings, profile: ExtractionProf
     try:
         output = asyncio.run(reinterpret_bundle(run, settings=settings, profile=profile))
     except MediaStageError as error:
-        print(f"Evidence loading failed at {error}", file=sys.stderr)
+        print(
+            f"Evidence loading failed at {error} "
+            f"Any temporary media remains under {run / 'temporary-media'}.",
+            file=sys.stderr,
+        )
         return 1
     except InterpretationError as error:
-        print(f"Interpretation failed: {error} Evidence run remains at {run}.", file=sys.stderr)
+        print(
+            f"Interpretation failed: {error} Evidence run remains at {run}; "
+            f"any temporary media remains under {run / 'temporary-media'}.",
+            file=sys.stderr,
+        )
         return 1
     print(output.reply_he)
     print(f"Result and reply saved at {output.attempt_directory}.", file=sys.stderr)
+    print("Sampling/resizing may hide brief or small text.", file=sys.stderr)
+    if output.cleanup_errors:
+        print("Extraction succeeded; temporary-media cleanup is incomplete.", file=sys.stderr)
+        for error in output.cleanup_errors:
+            print(error, file=sys.stderr)
+        return 2
     print(
-        "Sampling/resizing may hide brief or small text. "
-        "Temporary media is retained pending the later cleanup task.",
-        file=sys.stderr,
+        "Temporary-media cleanup complete; inputs and retained evidence preserved.", file=sys.stderr
     )
     return 0
 
@@ -244,7 +256,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "Evidence only: no interpretation was requested; use reinterpret to continue."
                 )
                 print("Sampling may miss brief content; resized frames may obscure small text.")
-                print("Temporary audio is retained pending the later cleanup task.")
+                print("Temporary audio is retained until a durable successful interpretation.")
                 return 0
             video = probe_video(args.video, tools=tools)
             if args.command == "collect-description":

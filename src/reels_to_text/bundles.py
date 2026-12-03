@@ -14,7 +14,7 @@ from pydantic import Field, ValidationError
 from reels_to_text.descriptions import collect_description
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.media import MediaStageError, MediaTools, Stage, probe_video
-from reels_to_text.models import Contract, EvidenceBundle, FrameEvidence, SourceIdentity
+from reels_to_text.models import Contract, EvidenceBundle, FrameEvidence, SourceIdentity, Text
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
 
@@ -39,6 +39,11 @@ class SubtitleMetadata(Contract):
     unsupported_stream_indices: list[int] = Field(default_factory=list)
 
 
+class TemporaryMedia(Contract):
+    kind: Literal["audio", "video"]
+    path: Text
+
+
 class CollectionMetadata(Contract):
     frame_settings: FrameSamplingSettings
     speech: SpeechMetadata
@@ -47,6 +52,7 @@ class CollectionMetadata(Contract):
     description_status: Literal["absent", "collected"]
     media_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     stage_seconds: dict[Stage, Elapsed]
+    temporary_media: list[TemporaryMedia] = Field(default_factory=list)
 
 
 class RunManifest(Contract):
@@ -240,6 +246,11 @@ def collect_evidence(
             description_status=description.status,
             media_timeout_seconds=tools.timeout_seconds,
             stage_seconds=timings,
+            temporary_media=(
+                [TemporaryMedia(kind="audio", path=str(audio.relative_to(run)))]
+                if audio is not None
+                else []
+            ),
         )
         _write_manifest(run, RunManifest(bundle=bundle, collection=metadata))
     except MediaStageError as error:

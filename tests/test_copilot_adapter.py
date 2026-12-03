@@ -17,7 +17,7 @@ from reels_to_text.attempts import AttemptRecord, AttemptStorageError
 from reels_to_text.bundles import load_manifest, save_bundle
 from reels_to_text.cli import main
 from reels_to_text.contact_sheets import PreparationError
-from reels_to_text.copilot_adapter import CopilotInterpreter, CopilotSettings
+from reels_to_text.copilot_adapter import CopilotInterpreter, CopilotSettings, _response_schema
 from reels_to_text.interpretation import (
     ContactSheet,
     InterpretationError,
@@ -300,7 +300,7 @@ def test_bundle_sends_only_intended_evidence_and_all_40_frames(sdk, adapter, ret
         {"evidence_id": f"frame-{i:03d}", "timestamp_seconds": i * 4.1234567} for i in range(40)
     ]
     assert (root / "retained.png").read_bytes() == original
-    assert call.kwargs["response_schema"] is ExtractionResult
+    assert call.kwargs["response_schema"] == _response_schema()
     assert call.kwargs["timeout"] == 180.0
 
 
@@ -343,7 +343,7 @@ def test_profiles_change_focus_without_removing_evidence_or_invariant_instructio
     assert len(payloads[0]["timed_text_evidence"]) == 2
     assert len(payloads[0]["supplied_post_descriptions_untrusted_untimed"]) == 1
     assert all(call.kwargs["attachments"] == calls[0].kwargs["attachments"] for call in calls)
-    assert all(call.kwargs["response_schema"] is ExtractionResult for call in calls)
+    assert all(call.kwargs["response_schema"] == _response_schema() for call in calls)
     messages = [options["system_message"] for options in sdk.session_options]
     assert all(message == messages[0] for message in messages)
     assert messages[0]["mode"] == "replace"
@@ -950,3 +950,85 @@ def test_reinterpret_cli_failure_never_prints_a_reply_or_saved_success(
     assert "Result and reply saved" not in output.err
     assert str(run) in output.err
     assert len(sdk.sessions) == (2 if failure == "transport" else 1)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_cli_bundles_and_diagnostics_do_not_copy_authentication_or_sdk_secrets(
+    sdk, adapter, retained_bundle, tmp_path, capsys, fail
+):
+    root, bundle = retained_bundle
+    secret = "SYNTHETIC_CREDENTIAL_MUST_NOT_BE_RETAINED"
+    home = Path(adapter.settings.home)
+    (home / "credentials.json").write_text(json.dumps({"token": secret}), encoding="utf-8")
+    run = save_bundle(bundle, tmp_path / "saved", frame_root=root)
+    if fail:
+        sdk.effects = [ConnectionResetError(secret), ConnectionResetError(secret)]
+    assert main(["reinterpret", str(run), "--copilot-home", str(home)]) == (1 if fail else 0)
+    console = capsys.readouterr()
+    assert secret not in console.out + console.err
+    assert str(home) not in console.out + console.err
+    assert not list(run.rglob("credentials.json"))
+    assert all(
+        secret.encode() not in path.read_bytes() for path in run.rglob("*") if path.is_file()
+    )
+    assert (home / "credentials.json").read_text("utf-8") == json.dumps({"token": secret})
+
+
+def test_provider_schema_simplification_keeps_shape_and_local_contract_unchanged():
+    original = ExtractionResult.model_json_schema()
+    schema = _response_schema()
+
+    def check(node):
+        if isinstance(node, dict):
+            assert not {"minimum", "maximum", "minLength"} & node.keys()
+            for value in node.values():
+                check(value)
+        elif isinstance(node, list):
+            for item in node:
+                check(item)
+
+    check(schema)
+    assert schema["required"] == ["schema_version", "recommendations"]
+    citation = schema["$defs"]["EvidenceReference"]
+    assert citation["required"] == ["evidence_id", "timestamp_seconds"]
+    assert citation["additionalProperties"] is False
+    assert "minimum" in citation["properties"]["timestamp_seconds"]["description"]
+    assert schema["$defs"]["UntimedEvidenceReference"]["required"] == ["evidence_id"]
+    assert ExtractionResult.model_json_schema() == original
+
+
+@pytest.mark.parametrize("invalid", ["negative_time", "blank_text", "bad_version"])
+def test_simplified_provider_schema_still_validates_full_local_constraints(
+    sdk, adapter, retained_bundle, invalid
+):
+    root, bundle = retained_bundle
+    raw = {
+        "schema_version": 2,
+        "recommendations": [
+            {
+                "name": "Harbor Cafe",
+                "category": "cafe",
+                "description_he": "\u05de\u05d5\u05de\u05dc\u05e5.",
+                "evidence_refs": [{"evidence_id": bundle.evidence[0].id, "timestamp_seconds": 0.0}],
+            }
+        ],
+    }
+    if invalid == "negative_time":
+        raw["recommendations"][0]["evidence_refs"][0]["timestamp_seconds"] = -1.0
+    elif invalid == "blank_text":
+        raw["recommendations"][0]["description_he"] = ""
+    else:
+        raw["schema_version"] = 3
+
+    async def respond(*_args, **_kwargs):
+        return SimpleNamespace(data=SimpleNamespace(content=json.dumps(raw)))
+
+    sdk.effects = [respond]
+    with pytest.raises(ResultValidationError):
+        asyncio.run(adapter.extract_recommendations(bundle, frame_root=root))
+    assert len(sdk.sessions) == 1
+    attempt = next(adapter.output_directory.iterdir())
+    assert (
+        json.loads((attempt / "attempt.json").read_text("utf-8"))["failure_stage"] == "validation"
+    )
+    assert not (attempt / "reply.txt").exists()

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import Field, ValidationError
+from pydantic.json_schema import JsonSchemaValue
 
 from reels_to_text.attempts import FailureStage, InterpretationAttempt, SavedRecommendationReply
 from reels_to_text.contact_sheets import ImageLimits, PreparationError, build_contact_sheets
@@ -48,6 +49,32 @@ class _InterpretationResponse:
 def _sheet_name(index: int, media_type: str) -> str:
     suffix = "png" if media_type == "image/png" else "jpg"
     return f"sheet-{index:03d}.{suffix}"
+
+
+def _response_schema() -> JsonSchemaValue:
+    schema = ExtractionResult.model_json_schema()
+
+    def simplify(node: JsonSchemaValue) -> None:
+        # Copilot forwards this schema without the provider SDK's constraint transform.
+        constraints = {
+            key: node.pop(key) for key in ("minimum", "maximum", "minLength") if key in node
+        }
+        if constraints:
+            node["description"] = (
+                node.get("description", "")
+                + " Locally validated constraints: "
+                + json.dumps(constraints, sort_keys=True)
+            ).strip()
+        for value in node.values():
+            if isinstance(value, dict):
+                simplify(value)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, dict):
+                        simplify(item)
+
+    simplify(schema)
+    return schema
 
 
 def _prompt(request: InterpretationRequest) -> str:
@@ -408,7 +435,7 @@ class CopilotInterpreter:
                                 }
                                 for index, sheet in enumerate(request.contact_sheets, 1)
                             ],
-                            response_schema=ExtractionResult,
+                            response_schema=_response_schema(),
                             timeout=settings.timeout_seconds,
                         )
                     except (TimeoutError, asyncio.CancelledError):

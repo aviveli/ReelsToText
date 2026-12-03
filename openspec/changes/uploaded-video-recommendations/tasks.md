@@ -28,8 +28,8 @@ Tasks target one evening-sized session or less, not guaranteed elapsed times. Co
 
 ## 4. Media lifecycle and local operation
 
-- [ ] 4.1 Implement cleanup of explicit application-owned video/audio paths after durable success, including validated empty extraction; verify originals, supplied subtitle and description files, and retained evidence including descriptions survive, failed runs disclose remaining media, and cleanup errors are reported separately from saved extraction.
-- [ ] 4.2 Document local startup, model authentication, processing limits, optional description-file input and its provenance-only URL semantics, diagnostic locations, manual bundle deletion, and the remote text/frame disclosure including supplied descriptions; verify documented commands run as written and credentials are absent from saved bundles and ordinary logs.
+- [x] 4.1 Implement cleanup of explicit application-owned video/audio paths after durable success, including validated empty extraction; verify originals, supplied subtitle and description files, and retained evidence including descriptions survive, failed runs disclose remaining media, and cleanup errors are reported separately from saved extraction.
+- [x] 4.2 Document local startup, model authentication, processing limits, optional description-file input and its provenance-only URL semantics, diagnostic locations, manual bundle deletion, and the remote text/frame disclosure including supplied descriptions; verify documented commands run as written and credentials are absent from saved bundles and ordinary logs.
 
 ## 5. End-to-end acceptance
 
