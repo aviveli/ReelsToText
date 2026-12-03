@@ -2,7 +2,7 @@
 
 ## What we completed
 
-Task 1 covers steps 1.1, 1.2, and 1.3. Its purpose was to set up the project,
+Task 1 now covers steps 1.1 through 1.4. Its purpose was to set up the project,
 prove that Copilot can interpret text and images, and define the data contracts
 before building the video-processing pipeline.
 
@@ -79,6 +79,57 @@ We used Pydantic to introduce version-1 data contracts in
 Recommendations require evidence references. Optional details have their own
 references, and an unnamed recommendation must include an uncertainty note.
 
+### 1.4 - Support post descriptions without inventing timestamps
+
+We extended the contracts to schema version 2. A supplied post description is now
+a separate `post_description` evidence kind with its own identifier, retained
+text, and supplied-file path/hash plus optional URL provenance.
+
+Unlike speech, subtitles, and frames, the description has no position on the
+video timeline. We therefore use two distinct citation shapes:
+
+```json
+{"evidence_id": "speech-1", "timestamp_seconds": 3.0}
+```
+
+```json
+{"evidence_id": "description-1"}
+```
+
+For example, "I recommend Harbor Cafe" might appear only in the supplied
+description. A version-2 result can cite that description alone, without
+pretending the recommendation appeared at `00:00` in the video. Description-only
+support means the recommendation relies on the description; it does not remove
+the video requirement from the planned CLI.
+
+We updated the Pydantic models and custom validation to:
+
+- Allow timed and untimed citations together in version-2 results.
+- Validate both recommendation citations and optional-detail citations.
+- Reject timestamps on description citations, including an explicit `null`.
+- Reject missing timestamps on speech, subtitle, and frame citations.
+- Reject unknown evidence identifiers, unsupported schema versions, and invalid
+  timed timestamps rather than returning an empty result.
+- Continue reading valid version-1 data with its original timed-only meaning,
+  without upgrading versions or rewriting saved files.
+
+The interpretation request now has an optional `descriptions` list containing
+only each description's identifier, kind, and text. Its local file path/hash and
+URL provenance stay outside the provider-facing request. Blank descriptions are
+rejected; nonblank text, including surrounding whitespace and newlines, is kept
+unchanged. Neither these contracts nor their validators read files or fetch URLs.
+
+Version compatibility is enforced explicitly: version-1 bundles cannot contain
+description evidence, and version-1 results cannot contain untimed citations.
+New description evidence and untimed citations require version 2.
+
+The focused contract suite covers description-only and mixed-source support,
+incorrect citation timing, source metadata excluded from interpretation input,
+and byte-for-byte unchanged version-1 fixture files after reading.
+
+Reading the optional description file, checking its UTF-8 encoding and 64-KiB
+limit, and computing its hash are still task 2.5, not part of 1.4.
+
 ## Understanding 1.3 with an example
 
 Think of the contracts as forms with required fields and rules.
@@ -128,7 +179,7 @@ Real-video quality evaluation remains a later task.
 `src\reels_to_text\interpretation.py` defines a typed `Interpreter` interface:
 
 ```text
-Collected text + contact-sheet images/mappings + duration + profile instructions
+Collected text/descriptions + contact-sheet images/mappings + duration + profile
                                   |
                                   v
                             AI interpreter
@@ -185,7 +236,7 @@ exists and whether a timestamp exceeds the video's duration.
 
 Pydantic does not decide which cafe to recommend and does not verify AI claims.
 
-## Status at the end of task 1
+## Historical checkpoint after 1.3
 
 Steps **1.1 through 1.3 are complete**, with **50 passing tests** and passing
 formatting/lint checks. Overall change progress is **3 of 17 tracked tasks**.
@@ -193,3 +244,13 @@ formatting/lint checks. Overall change progress is **3 of 17 tracked tasks**.
 We stopped before section 2. Media probing and extraction, local transcription,
 contact-sheet generation, the production SDK adapter, saved run bundles, cleanup,
 and normal Hebrew replies are not implemented yet.
+
+## Checkpoint after 1.4
+
+Steps **1.1 through 1.4 are complete**. The focused contract suite has **83 passing
+tests**, with passing formatting/lint checks. Overall change progress is **6 of
+19 tracked tasks**, including the separately completed 2.1 and 2.2 work.
+
+This update implements the description contracts and validation only. It does not
+add description-file collection, speech recognition, contact-sheet generation,
+or a production AI interpretation command.

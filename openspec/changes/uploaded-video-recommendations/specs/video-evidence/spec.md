@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provide bounded local video processing and inspectable, timestamped evidence without deleting user-owned source media.
+Provide bounded local video processing, timestamped video evidence, and separate optional post-description evidence without deleting user-owned source files.
 
 ## ADDED Requirements
 
@@ -51,21 +51,47 @@ The system SHALL collect timestamped frames across the video's timeline, includi
 - **THEN** frame selection does not exclude that section because no speech was detected
 - **AND** selected frames retain timestamps and stable evidence identifiers
 
+### Requirement: Separate optional post-description evidence
+The system SHALL accept an optional local UTF-8 post/reel description (BOM allowed; at most 64 KiB) as separate untimed evidence associated with the video by the user. It MUST retain the text, a stable identifier, supplied-file path/SHA-256 identity, and optional source URL. It MUST NOT fabricate video timestamps, silently truncate input, or present the text as verified live-post content.
+
+#### Scenario: Supplied description contains additional information
+- **WHEN** a valid description file contains place names or details absent from the video evidence
+- **THEN** its text and provenance are collected separately for interpretation
+- **AND** its evidence identifier has no fabricated video timestamp
+
+#### Scenario: No description is supplied
+- **WHEN** the user supplies a video, optionally with a source URL, but no description file
+- **THEN** description evidence is recorded as absent and video processing can continue
+- **AND** the system does not fetch the URL or invent a description
+
+#### Scenario: Supplied description is invalid
+- **WHEN** an explicitly supplied description file is unreadable, invalid UTF-8, empty/whitespace-only, or larger than 64 KiB
+- **THEN** collection fails explicitly at the description stage before interpretation
+- **AND** the system does not silently ignore or truncate the supplied description
+
+#### Scenario: Description contains links
+- **WHEN** a supplied description contains URLs
+- **THEN** those URLs remain text evidence and do not trigger acquisition requests
+
 ### Requirement: Inspectable evidence bundle
-The system SHALL retain a local run bundle containing source identity, duration, transcript segments, subtitle cues when available, selected frames, and evidence identifiers. An optional source URL MUST be preserved as provenance only, not fetched by this slice.
+The system SHALL retain a local run bundle containing source identity, duration, transcript segments, subtitle cues when available, selected frames, supplied description text and provenance when available, and evidence identifiers. An optional source URL MUST be preserved as provenance only, not fetched by this slice.
 
 #### Scenario: Evidence is collected successfully
 - **WHEN** evidence collection completes
 - **THEN** the retained bundle permits inspection of the collected text and frames without the original video
 - **AND** source identity and any supplied source URL remain available
 
+#### Scenario: Supplied description file is no longer available
+- **WHEN** a bundle containing a collected post description is inspected after its supplied input file becomes unavailable
+- **THEN** the retained description text, identifier, and provenance remain inspectable without reading that input file or fetching its URL
+
 ### Requirement: Safe temporary media cleanup
-After validated results and the readable reply are durably written, the system SHALL delete application-owned temporary video copies and extracted audio. It MUST preserve user-supplied files and retained evidence. A cleanup failure MUST be reported separately from extraction success.
+After validated results and the readable reply are durably written, the system SHALL delete application-owned temporary video copies and extracted audio. It MUST preserve user-supplied video, subtitle, and description files and retained evidence. A cleanup failure MUST be reported separately from extraction success.
 
 #### Scenario: Successful run
 - **WHEN** a run finishes writing its validated results and reply
 - **THEN** its application-owned temporary video and audio are removed
-- **AND** the original input file, supplied subtitle file, and retained evidence remain unchanged
+- **AND** the original input file, supplied subtitle and description files, and retained evidence remain unchanged
 
 #### Scenario: Processing fails
 - **WHEN** processing fails before durable successful output

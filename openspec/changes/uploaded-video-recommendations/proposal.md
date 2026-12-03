@@ -8,9 +8,10 @@ Short travel videos scatter useful recommendations across speech, captions, and 
 
 - Accept a local video file of at most three minutes through a local command-line entry point.
 - Collect timestamped English/Hebrew speech, available subtitle tracks, and sampled visual evidence, including silent sections.
+- Accept an optional local UTF-8 post/reel description alongside the video, retain it as separate source-level evidence, and allow recommendations supported only by that description without inventing video timestamps.
 - Use configurable travel extraction instructions and a multimodal model to identify positive recommendations, distinguish negative/incidental mentions, and flag uncertainty.
 - Validate structured results and produce readable Hebrew descriptions, preserving evidenced source spellings of place names rather than inventing transliterations.
-- Retain recommendations, transcripts, subtitle evidence, selected frames, and source references in a local run bundle for inspection and re-interpretation.
+- Retain recommendations, transcripts, subtitle evidence, selected frames, supplied post descriptions with their provenance, and source references in a local run bundle for inspection and re-interpretation.
 - Delete application-owned video copies and extracted audio after a successful run; never delete the user's supplied source file.
 - Surface invalid input, processing failures, unsupported model output, and empty extraction explicitly.
 
@@ -32,3 +33,5 @@ None. The project has no existing capability specifications.
 The workspace is greenfield and currently contains OpenSpec scaffolding only. Implementation will introduce a local Python application, FFmpeg integration, local English/Hebrew speech recognition, a multimodal provider boundary, focused tests, and local usage instructions.
 
 Copilot SDK is the first interpretation candidate because it can use an existing Copilot allowance; access, image support, structured output, and observed usage must be checked rather than assumed. Local transcription is evaluated first; switching to a separately billed API requires user approval. No autonomous orchestration, Telegram integration, downloader, trip database, cloud deployment, custom model training, business verification, or itinerary generation is included.
+
+A supplied description file is associated with the local video by the user. It does not authorize fetching the source URL, downloading from Instagram, or verifying that the supplied text matches the live post.

@@ -12,6 +12,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+speech = [
+    "faster-whisper>=1.2,<2",
+    "av>=11,<17",
+]
 copilot = [
     "microsoft-copilot-sdk==2.0.3",
 ]

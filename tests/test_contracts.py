@@ -12,7 +12,7 @@ from reels_to_text.interpretation import (
     ResultValidationError,
     validate_result,
 )
-from reels_to_text.models import EvidenceBundle
+from reels_to_text.models import EvidenceBundle, ExtractionResult, UntimedEvidenceReference
 
 
 @pytest.fixture
@@ -77,7 +77,7 @@ def test_evidence_and_result_round_trip(bundle_payload, result_payload):
     [
         "not JSON",
         "{}",
-        '{"schema_version": 2, "recommendations": []}',
+        '{"schema_version": 3, "recommendations": []}',
         '{"schema_version": true, "recommendations": []}',
         '{"schema_version": 1.0, "recommendations": []}',
         '{"schema_version": "1", "recommendations": []}',
@@ -106,8 +106,13 @@ def test_rejects_unknown_evidence_identifiers(evidence_id, bundle_payload, resul
         validate_result(json.dumps(result_payload), EvidenceBundle.model_validate(bundle_payload))
 
 
+@pytest.mark.parametrize("schema_version", [1, 2])
 @pytest.mark.parametrize("timestamp", [-0.01, 10.01, float("nan"), float("inf"), -float("inf")])
-def test_rejects_invalid_result_timestamps(timestamp, bundle_payload, result_payload):
+def test_rejects_invalid_result_timestamps(
+    schema_version, timestamp, bundle_payload, result_payload
+):
+    bundle_payload["schema_version"] = schema_version
+    result_payload["schema_version"] = schema_version
     result_payload["recommendations"][0]["evidence_refs"][0]["timestamp_seconds"] = timestamp
     with pytest.raises(ResultValidationError):
         validate_result(json.dumps(result_payload), EvidenceBundle.model_validate(bundle_payload))
@@ -195,7 +200,7 @@ def test_rejects_invalid_bundle_duration(duration, bundle_payload):
 
 
 def test_rejects_unknown_evidence_schema(bundle_payload):
-    bundle_payload["schema_version"] = 2
+    bundle_payload["schema_version"] = 3
     with pytest.raises(ValidationError):
         EvidenceBundle.model_validate(bundle_payload)
     bundle_payload["schema_version"] = 1
@@ -242,3 +247,223 @@ def test_narrow_interpretation_request_and_fake_provider(bundle_payload, result_
 def test_contact_sheets_require_content_and_frame_mapping():
     with pytest.raises(ValidationError):
         ContactSheet(content=b"", media_type="image/jpeg", frame_refs=[])
+
+
+@pytest.fixture
+def description_payload():
+    return {
+        "id": "description-1",
+        "kind": "post_description",
+        "text": "  I recommend Harbor Cafe.\n\u05de\u05d5\u05de\u05dc\u05e5  ",
+        "source": {
+            "path": r"C:\inputs\description.txt",
+            "sha256": "b" * 64,
+            "url": "https://example.invalid/reel",
+        },
+    }
+
+
+@pytest.fixture
+def v2_bundle_payload(bundle_payload, description_payload):
+    bundle_payload["schema_version"] = 2
+    bundle_payload["evidence"].append(description_payload)
+    return bundle_payload
+
+
+@pytest.fixture
+def v2_result_payload(result_payload):
+    result_payload["schema_version"] = 2
+    result_payload["recommendations"][0]["evidence_refs"] = [{"evidence_id": "description-1"}]
+    return result_payload
+
+
+def test_v2_description_only_support_and_round_trip(v2_bundle_payload, v2_result_payload):
+    v2_bundle_payload["evidence"] = [v2_bundle_payload["evidence"][-1]]
+    item = v2_result_payload["recommendations"][0]
+    item["details"] = [
+        {
+            "label_he": "\u05de\u05d9\u05e7\u05d5\u05dd",
+            "value": "Harbor",
+            "evidence_refs": [{"evidence_id": "description-1"}],
+        }
+    ]
+    bundle = EvidenceBundle.model_validate(v2_bundle_payload)
+    assert EvidenceBundle.model_validate_json(bundle.model_dump_json()) == bundle
+    assert bundle.evidence[0].text == v2_bundle_payload["evidence"][0]["text"]
+    result = validate_result(json.dumps(v2_result_payload), bundle)
+    assert isinstance(result.recommendations[0].evidence_refs[0], UntimedEvidenceReference)
+    assert result.model_dump()["recommendations"][0]["evidence_refs"] == [
+        {"evidence_id": "description-1"}
+    ]
+    assert validate_result(result.model_dump_json(), bundle) == result
+
+
+def test_v2_mixed_timed_and_untimed_support(v2_bundle_payload, v2_result_payload):
+    v2_result_payload["recommendations"][0]["evidence_refs"].extend(
+        [
+            {"evidence_id": "speech-1", "timestamp_seconds": 1.0},
+            {"evidence_id": "subtitle-1", "timestamp_seconds": 2.0},
+            {"evidence_id": "frame-1", "timestamp_seconds": 5.0},
+        ]
+    )
+    bundle = EvidenceBundle.model_validate(v2_bundle_payload)
+    result = validate_result(json.dumps(v2_result_payload), bundle)
+    assert len(result.recommendations[0].evidence_refs) == 4
+    assert validate_result(result.model_dump_json(), bundle) == result
+
+
+@pytest.mark.parametrize("in_detail", [False, True])
+@pytest.mark.parametrize(
+    "reference",
+    [
+        {"evidence_id": "description-1", "timestamp_seconds": 0.0},
+        {"evidence_id": "description-1", "timestamp_seconds": None},
+        {"evidence_id": "speech-1"},
+        {"evidence_id": "subtitle-1"},
+        {"evidence_id": "frame-1"},
+    ],
+)
+def test_v2_rejects_mismatched_citation_timing(
+    reference, in_detail, v2_bundle_payload, v2_result_payload
+):
+    item = v2_result_payload["recommendations"][0]
+    if in_detail:
+        item["details"] = [{"label_he": "Price", "value": "20", "evidence_refs": [reference]}]
+    else:
+        item["evidence_refs"] = [reference]
+    with pytest.raises(ResultValidationError):
+        validate_result(
+            json.dumps(v2_result_payload), EvidenceBundle.model_validate(v2_bundle_payload)
+        )
+
+
+def test_v2_rejects_unknown_untimed_citation(v2_bundle_payload, v2_result_payload):
+    v2_result_payload["recommendations"][0]["evidence_refs"] = [{"evidence_id": "missing"}]
+    with pytest.raises(ResultValidationError, match="Unknown evidence"):
+        validate_result(
+            json.dumps(v2_result_payload), EvidenceBundle.model_validate(v2_bundle_payload)
+        )
+
+
+def test_version_1_rejects_description_evidence(v2_bundle_payload):
+    v2_bundle_payload["schema_version"] = 1
+    with pytest.raises(ValidationError, match="Version-1"):
+        EvidenceBundle.model_validate(v2_bundle_payload)
+
+
+@pytest.mark.parametrize("in_detail", [False, True])
+def test_version_1_rejects_untimed_citations(in_detail, result_payload):
+    item = result_payload["recommendations"][0]
+    reference = {"evidence_id": "description-1"}
+    if in_detail:
+        item["details"] = [{"label_he": "Price", "value": "20", "evidence_refs": [reference]}]
+    else:
+        item["evidence_refs"] = [reference]
+    with pytest.raises(ValidationError, match="Version-1"):
+        ExtractionResult.model_validate_json(json.dumps(result_payload))
+
+
+@pytest.mark.parametrize("version", [2.0, "2", False, None])
+def test_versions_are_not_coerced(version, v2_bundle_payload, v2_result_payload):
+    v2_bundle_payload["schema_version"] = version
+    v2_result_payload["schema_version"] = version
+    with pytest.raises(ValidationError):
+        EvidenceBundle.model_validate_json(json.dumps(v2_bundle_payload))
+    with pytest.raises(ValidationError):
+        ExtractionResult.model_validate_json(json.dumps(v2_result_payload))
+
+
+def test_v1_read_compatibility_without_saved_input_changes(
+    tmp_path, bundle_payload, result_payload
+):
+    original_payloads = deepcopy((bundle_payload, result_payload))
+    bundle_path, result_path = tmp_path / "evidence.json", tmp_path / "result.json"
+    bundle_path.write_text(json.dumps(bundle_payload, indent=2) + "\n", encoding="utf-8")
+    result_path.write_text(json.dumps(result_payload, indent=2) + "\n", encoding="utf-8")
+    saved_bytes = (bundle_path.read_bytes(), result_path.read_bytes())
+
+    bundle = EvidenceBundle.model_validate_json(bundle_path.read_bytes())
+    result = validate_result(result_path.read_text(encoding="utf-8"), bundle)
+
+    assert bundle.model_dump(exclude_unset=True) == bundle_payload
+    assert result.model_dump(exclude_unset=True) == result_payload
+    assert (bundle_path.read_bytes(), result_path.read_bytes()) == saved_bytes
+    assert (bundle_payload, result_payload) == original_payloads
+
+
+@pytest.mark.parametrize(("bundle_version", "result_version"), [(1, 2), (2, 1)])
+def test_timed_citations_keep_their_meaning_across_supported_versions(
+    bundle_version, result_version, bundle_payload, result_payload
+):
+    bundle_payload["schema_version"] = bundle_version
+    result_payload["schema_version"] = result_version
+    result = validate_result(
+        json.dumps(result_payload), EvidenceBundle.model_validate(bundle_payload)
+    )
+    assert result.recommendations[0].evidence_refs[0].timestamp_seconds == 1.0
+
+
+@pytest.mark.parametrize("field", ["timestamp_seconds", "start_seconds", "end_seconds"])
+def test_description_evidence_cannot_have_video_timestamps(field, v2_bundle_payload):
+    v2_bundle_payload["evidence"][-1][field] = 0.0
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        EvidenceBundle.model_validate(v2_bundle_payload)
+
+
+def test_description_cannot_reuse_a_video_evidence_identifier(v2_bundle_payload):
+    v2_bundle_payload["evidence"][-1]["id"] = "speech-1"
+    with pytest.raises(ValidationError, match="Duplicate evidence"):
+        EvidenceBundle.model_validate(v2_bundle_payload)
+
+
+def test_description_text_must_not_be_blank(v2_bundle_payload):
+    v2_bundle_payload["evidence"][-1]["text"] = " \n\t "
+    with pytest.raises(ValidationError, match="must not be blank"):
+        EvidenceBundle.model_validate(v2_bundle_payload)
+
+
+def test_description_only_interpretation_input(
+    description_payload, v2_bundle_payload, v2_result_payload
+):
+    description_input = {key: description_payload[key] for key in ("id", "kind", "text")}
+    request_payload = {
+        "duration_seconds": 10.0,
+        "text_evidence": [],
+        "contact_sheets": [],
+        "profile_instructions": "Travel recommendations.",
+        "descriptions": [description_input],
+    }
+    request = InterpretationRequest.model_validate(request_payload)
+
+    class FakeInterpreter:
+        async def interpret(self, supplied: InterpretationRequest) -> str:
+            assert supplied.model_dump()["descriptions"] == [description_input]
+            assert "source" not in supplied.model_dump()["descriptions"][0]
+            return json.dumps(v2_result_payload)
+
+    provider: Interpreter = FakeInterpreter()
+    result = validate_result(
+        asyncio.run(provider.interpret(request)), EvidenceBundle.model_validate(v2_bundle_payload)
+    )
+    assert result.recommendations[0].name == "Harbor Cafe"
+    request_payload["descriptions"][0]["source"] = description_payload["source"]
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        InterpretationRequest.model_validate(request_payload)
+    request_payload["descriptions"][0].pop("source")
+    request_payload["descriptions"][0]["timestamp_seconds"] = 0.0
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        InterpretationRequest.model_validate(request_payload)
+
+
+def test_interpretation_description_identifiers_are_unique(description_payload, bundle_payload):
+    request = {
+        "duration_seconds": 10.0,
+        "text_evidence": [bundle_payload["evidence"][0]],
+        "contact_sheets": [],
+        "profile_instructions": "Travel recommendations.",
+        "descriptions": [
+            {"id": "speech-1", "kind": "post_description", "text": description_payload["text"]}
+        ],
+    }
+    with pytest.raises(ValidationError, match="Duplicate evidence"):
+        InterpretationRequest.model_validate(request)

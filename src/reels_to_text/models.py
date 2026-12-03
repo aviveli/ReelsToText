@@ -1,9 +1,11 @@
 """Versioned contracts for retained evidence and extracted recommendations."""
 
+from collections.abc import Iterator
 from pathlib import PureWindowsPath
 from typing import Annotated, Literal, Self
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -15,7 +17,16 @@ from pydantic import (
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Timestamp = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 Duration = Annotated[float, Field(gt=0, le=180, allow_inf_nan=False)]
-SchemaVersion = Annotated[int, Field(ge=1, le=1)]
+SchemaVersion = Annotated[int, Field(ge=1, le=2)]
+
+
+def _check_description_text(value: str) -> str:
+    if not value.strip():
+        raise ValueError("Post-description text must not be blank.")
+    return value
+
+
+DescriptionText = Annotated[str, Field(min_length=1), AfterValidator(_check_description_text)]
 
 
 class Contract(BaseModel):
@@ -57,7 +68,16 @@ class FrameEvidence(Contract):
         return value
 
 
-Evidence = Annotated[TextEvidence | FrameEvidence, Field(discriminator="kind")]
+class PostDescriptionEvidence(Contract):
+    id: Text
+    kind: Literal["post_description"]
+    text: DescriptionText
+    source: SourceIdentity
+
+
+Evidence = Annotated[
+    TextEvidence | FrameEvidence | PostDescriptionEvidence, Field(discriminator="kind")
+]
 
 
 class EvidenceBundle(Contract):
@@ -73,6 +93,10 @@ class EvidenceBundle(Contract):
             if item.id in seen:
                 raise ValueError(f"Duplicate evidence identifier: {item.id}")
             seen.add(item.id)
+            if isinstance(item, PostDescriptionEvidence):
+                if self.schema_version == 1:
+                    raise ValueError("Version-1 bundles cannot contain post-description evidence.")
+                continue
             end = item.timestamp_seconds if isinstance(item, FrameEvidence) else item.end_seconds
             if end > self.duration_seconds:
                 raise ValueError(f"Evidence {item.id} exceeds the video duration.")
@@ -80,11 +104,18 @@ class EvidenceBundle(Contract):
 
 
 class EvidenceReference(Contract):
+    """A timed video citation, retaining the version-1 wire format."""
+
     evidence_id: Text
     timestamp_seconds: Timestamp
 
 
-References = Annotated[list[EvidenceReference], Field(min_length=1)]
+class UntimedEvidenceReference(Contract):
+    evidence_id: Text
+
+
+Citation = EvidenceReference | UntimedEvidenceReference
+References = Annotated[list[Citation], Field(min_length=1)]
 
 
 class RecommendationDetail(Contract):
@@ -112,3 +143,17 @@ class Recommendation(Contract):
 class ExtractionResult(Contract):
     schema_version: SchemaVersion
     recommendations: list[Recommendation]
+
+    def iter_references(self) -> Iterator[Citation]:
+        for recommendation in self.recommendations:
+            yield from recommendation.evidence_refs
+            for detail in recommendation.details:
+                yield from detail.evidence_refs
+
+    @model_validator(mode="after")
+    def check_versioned_citations(self) -> Self:
+        if self.schema_version == 1 and any(
+            isinstance(ref, UntimedEvidenceReference) for ref in self.iter_references()
+        ):
+            raise ValueError("Version-1 results require timed citations.")
+        return self

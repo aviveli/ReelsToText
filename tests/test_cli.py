@@ -1,6 +1,12 @@
+import json
+
 import pytest
 
 from reels_to_text.cli import main
+from reels_to_text.media import MediaStageError, ProbedVideo
+from reels_to_text.models import FrameEvidence
+from reels_to_text.speech import TranscriptionResult
+from reels_to_text.subtitles import SubtitleCollection, SubtitleTrackResult
 
 
 def test_help(capsys):
@@ -14,3 +20,342 @@ def test_help(capsys):
 def test_no_arguments_displays_usage(capsys):
     assert main([]) == 0
     assert "usage: reels-to-text" in capsys.readouterr().out
+
+
+def test_probe_command(monkeypatch, tmp_path, capsys):
+    source = tmp_path / "local video.mp4"
+
+    def probe(path, *, tools):
+        assert path == source
+        assert str(tools.ffmpeg) == "custom-ffmpeg"
+        assert str(tools.ffprobe) == "custom-ffprobe"
+        assert tools.timeout_seconds == 5
+        return ProbedVideo(source, 180, 0, ())
+
+    monkeypatch.setattr("reels_to_text.cli.probe_video", probe)
+    assert (
+        main(
+            [
+                "probe",
+                str(source),
+                "--ffmpeg",
+                "custom-ffmpeg",
+                "--ffprobe",
+                "custom-ffprobe",
+                "--media-timeout",
+                "5",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "duration=180s; audio=absent" in output
+    assert "no evidence or recommendations have been extracted" in output
+
+
+def test_probe_failure_is_not_reported_as_success(monkeypatch, capsys):
+    def probe(*args, **kwargs):
+        raise MediaStageError("probe", "Video exceeds the 180-second limit.")
+
+    monkeypatch.setattr("reels_to_text.cli.probe_video", probe)
+    assert main(["probe", "video.mp4"]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "failed at probe:" in output.err
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "nan", "inf", "invalid"])
+def test_probe_rejects_invalid_timeout(timeout, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["probe", "video.mp4", "--media-timeout", timeout])
+    assert exc.value.code == 2
+    assert "finite and positive" in capsys.readouterr().err
+
+
+def test_sample_frames_command_passes_settings(monkeypatch, tmp_path, capsys):
+    video = ProbedVideo(tmp_path / "source.mp4", 10, 0, ())
+    monkeypatch.setattr("reels_to_text.cli.probe_video", lambda *args, **kwargs: video)
+
+    def sample(probed, output, *, tools, settings):
+        assert probed is video
+        assert output == tmp_path
+        assert settings.interval_seconds == 2
+        assert settings.max_frames == 10
+        assert settings.max_edge == 640
+        return [
+            FrameEvidence(
+                id="frame-001", kind="frame", timestamp_seconds=0.0, path=r"frames\frame-001.jpg"
+            )
+        ]
+
+    monkeypatch.setattr("reels_to_text.cli.sample_frames", sample)
+    assert (
+        main(
+            [
+                "sample-frames",
+                str(video.path),
+                "--output",
+                str(tmp_path),
+                "--interval",
+                "2",
+                "--max-frames",
+                "10",
+                "--max-edge",
+                "640",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert "Saved 1 frames" in output
+    assert "frame-001: 0.000000s" in output
+    assert "can miss brief visual content" in output
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--interval", "0"],
+        ["--interval", "nan"],
+        ["--interval", "inf"],
+        ["--max-frames", "1"],
+        ["--max-frames", "41"],
+        ["--max-edge", "1"],
+    ],
+)
+def test_invalid_sampling_settings_fail_before_probe(arguments, monkeypatch, tmp_path):
+    def probe(*args, **kwargs):
+        pytest.fail("Invalid settings must be rejected before media processing.")
+
+    monkeypatch.setattr("reels_to_text.cli.probe_video", probe)
+    with pytest.raises(SystemExit) as exc:
+        main(["sample-frames", "video.mp4", "--output", str(tmp_path), *arguments])
+    assert exc.value.code == 2
+
+
+def test_sample_frames_failure_has_nonzero_status(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "reels_to_text.cli.probe_video", lambda *args, **kwargs: ProbedVideo(tmp_path, 10, 0, ())
+    )
+
+    def sample(*args, **kwargs):
+        raise MediaStageError("frames", "Cannot read decoded frame timestamps.")
+
+    monkeypatch.setattr("reels_to_text.cli.sample_frames", sample)
+    assert main(["sample-frames", "video.mp4", "--output", str(tmp_path)]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "failed at frames:" in output.err
+
+
+def test_transcribe_command_json_and_settings(monkeypatch, tmp_path, capsys):
+    video = ProbedVideo(tmp_path / "source.mp4", 10, 0, ())
+    monkeypatch.setattr("reels_to_text.cli.probe_video", lambda *args, **kwargs: video)
+
+    def transcribe(probed, output, *, settings, tools):
+        assert probed is video
+        assert output == tmp_path
+        assert settings.model == "local model"
+        assert settings.language == "he"
+        assert settings.timeout_seconds == 12
+        assert settings.cpu_threads == 2
+        return TranscriptionResult(
+            status="no_audio", evidence=[], settings=settings, elapsed_seconds=0.0
+        )
+
+    monkeypatch.setattr("reels_to_text.cli.transcribe_video", transcribe)
+    assert (
+        main(
+            [
+                "transcribe",
+                str(video.path),
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local model",
+                "--language",
+                "he",
+                "--cpu-threads",
+                "2",
+                "--transcription-timeout",
+                "12",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert '"status": "no_audio"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--language", "invalid"],
+        ["--cpu-threads", "0"],
+        ["--transcription-timeout", "nan"],
+    ],
+)
+def test_invalid_transcription_settings_fail_before_probe(arguments, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "reels_to_text.cli.probe_video", lambda *args, **kwargs: pytest.fail("Must not probe.")
+    )
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "transcribe",
+                "source.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local model",
+                *arguments,
+            ]
+        )
+    assert exc.value.code == 2
+
+
+def test_transcription_failure_is_nonzero_and_never_no_speech(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "reels_to_text.cli.probe_video", lambda *args, **kwargs: ProbedVideo(tmp_path, 10, 0, ())
+    )
+
+    def transcribe(*args, **kwargs):
+        raise MediaStageError("transcription", "Recognizer failed; temporary media remains.")
+
+    monkeypatch.setattr("reels_to_text.cli.transcribe_video", transcribe)
+    assert (
+        main(
+            [
+                "transcribe",
+                "source.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local model",
+            ]
+        )
+        == 1
+    )
+    output = capsys.readouterr()
+    assert not output.out
+    assert "failed at transcription:" in output.err
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_collect_subtitles_command_preserves_separate_sources(
+    as_json, monkeypatch, tmp_path, capsys
+):
+    video = ProbedVideo(tmp_path / "source.mp4", 10, 0, ())
+    monkeypatch.setattr("reels_to_text.cli.probe_video", lambda *args, **kwargs: video)
+    supplied = tmp_path / "subtitles.srt"
+
+    def collect(probed, *, supplied_path, tools):
+        assert probed is video
+        assert supplied_path == supplied
+        return SubtitleCollection(
+            embedded=SubtitleTrackResult(status="absent"),
+            supplied=SubtitleTrackResult(status="empty"),
+        )
+
+    monkeypatch.setattr("reels_to_text.cli.collect_subtitles", collect)
+    assert (
+        main(
+            [
+                "collect-subtitles",
+                str(video.path),
+                "--subtitles",
+                str(supplied),
+                *(["--json"] if as_json else []),
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    assert ('"status": "absent"' if as_json else "Embedded subtitles: absent") in output
+    assert ('"status": "empty"' if as_json else "Supplied subtitles: empty") in output
+
+
+def test_invalid_supplied_subtitles_have_nonzero_status(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "reels_to_text.cli.probe_video", lambda *args, **kwargs: ProbedVideo(tmp_path, 10, 0, ())
+    )
+
+    def collect(*args, **kwargs):
+        raise MediaStageError("subtitles", "Invalid subtitle cue.")
+
+    monkeypatch.setattr("reels_to_text.cli.collect_subtitles", collect)
+    assert main(["collect-subtitles", "source.mp4", "--subtitles", "bad.srt"]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "failed at subtitles:" in output.err
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_collect_description_command_preserves_untimed_text_and_url(
+    as_json, monkeypatch, tmp_path, capsys
+):
+    video = ProbedVideo(tmp_path / "source.mp4", 10, 0, ())
+    monkeypatch.setattr("reels_to_text.cli.probe_video", lambda *args, **kwargs: video)
+    source = tmp_path / "post.txt"
+    text = "\u05de\u05e7\u05d5\u05dd \u05de\u05d5\u05de\u05dc\u05e5 Bangkok"
+    source.write_text(text, encoding="utf-8")
+    assert (
+        main(
+            [
+                "collect-description",
+                str(video.path),
+                "--description-file",
+                str(source),
+                "--source-url",
+                "https://example.invalid/reel/source",
+                *(["--json"] if as_json else []),
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    if as_json:
+        data = json.loads(output)
+        assert data["status"] == "collected"
+        item = data["evidence"][0]
+        assert item["text"] == text
+        assert item["source"]["url"] == "https://example.invalid/reel/source"
+        assert not any("timestamp" in key or "seconds" in key for key in item)
+    else:
+        assert "Post description: collected" in output
+        assert "untimed user-supplied text" in output
+        assert "not verified against a live post" in output
+        assert text in output
+    assert source.read_text(encoding="utf-8") == text
+
+
+def test_omitted_description_is_valid_cli_input(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "reels_to_text.cli.probe_video", lambda *args, **kwargs: ProbedVideo(tmp_path, 10, 0, ())
+    )
+    assert (
+        main(
+            [
+                "collect-description",
+                "source.mp4",
+                "--source-url",
+                "https://example.invalid/",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out) == {"status": "absent", "evidence": []}
+
+
+def test_invalid_description_is_nonzero_and_never_reported_as_absent(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "reels_to_text.cli.probe_video", lambda *args, **kwargs: ProbedVideo(tmp_path, 10, 0, ())
+    )
+    source = tmp_path / "invalid.txt"
+    source.write_bytes(b"\xff")
+    assert main(["collect-description", "source.mp4", "--description-file", str(source)]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert "failed at description:" in output.err
+    assert source.read_bytes() == b"\xff"

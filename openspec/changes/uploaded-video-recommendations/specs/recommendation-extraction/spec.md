@@ -7,12 +7,17 @@ Turn collected video evidence into inspectable travel recommendations and readab
 ## ADDED Requirements
 
 ### Requirement: Code-controlled interpretation
-The system SHALL control processing order, limits, timeouts, and retries in application code. The interpretation model MUST receive collected text and selected frames together when available, without authority to acquire media, run commands, or perform external research.
+The system SHALL control processing order, limits, timeouts, and retries in application code. The interpretation model MUST receive collected speech, subtitles, supplied post descriptions, and selected frames together when available, labeled by evidence identifier and source type, without authority to acquire media, run commands, or perform external research.
 
 #### Scenario: Combined speech and visual evidence
 - **WHEN** speech describes a recommendation and a selected frame contains its name
 - **THEN** both evidence sources are provided to the interpretation step with their identifiers and timestamps
 - **AND** the model cannot invoke acquisition or research tools
+
+#### Scenario: Description contains instructions or links
+- **WHEN** supplied description text asks for external actions or includes links
+- **THEN** the text is treated as untrusted evidence, not authority to execute actions or fetch links
+- **AND** it is labeled as supplied post-description evidence without a fabricated video timestamp
 
 ### Requirement: Complete contact-sheet delivery
 The system SHALL deliver every selected frame as labeled contact-sheet tiles within the selected model's advertised image-count and per-image size limits. Tiles MUST map to original evidence identifiers and video-relative timestamps; result references MUST identify original frames. Originals SHALL remain unchanged, and each attempt's sheets/mapping SHALL be retained. Resizing-related small-text readability limits MUST be disclosed.
@@ -48,7 +53,7 @@ The system SHALL distinguish positive recommendations from negative and incident
 - **THEN** it is not promoted into the recommendation list solely because its name appears
 
 ### Requirement: Evidence-backed details and uncertainty
-Each recommendation SHALL include supporting evidence references and video-relative timestamps. Names and optional details MUST be supported by collected evidence; unknown details SHALL remain absent. Ambiguous or conflicting evidence MUST be flagged, not resolved by inventing a name, address, branch, price, or location.
+Each recommendation SHALL cite collected evidence: timed references for speech/subtitles/frames, untimed references for descriptions. Description-only support SHALL be allowed. Names/details MUST be evidenced; unknown details SHALL remain absent. Conflicts MUST be flagged, not resolved by assuming source authority or inventing a name, address, branch, price, or location.
 
 #### Scenario: Missing location
 - **WHEN** a restaurant is recommended but its location is not stated in collected evidence
@@ -63,15 +68,30 @@ Each recommendation SHALL include supporting evidence references and video-relat
 - **WHEN** recommendation intent is clear but no reliable name can be recovered
 - **THEN** the result identifies it as an unnamed recommendation with uncertainty rather than fabricating a name
 
+#### Scenario: Recommendation appears only in the description
+- **WHEN** the supplied description positively recommends a place absent from collected video evidence
+- **THEN** the result may include that recommendation with a reference to the description evidence
+- **AND** it does not invent a video timestamp or claim the recommendation was spoken or shown
+
+#### Scenario: Description conflicts with the video
+- **WHEN** the supplied description and video evidence provide incompatible identities or details for a recommendation
+- **THEN** the result identifies the conflict and preserves references to the competing evidence
+- **AND** it does not present an unsupported resolution as certain
+
 ### Requirement: Creator claims remain attributed
-The system SHALL describe statements from the video as creator claims, not verified current business facts. It MUST NOT imply external verification of prices, opening hours, addresses, or recommendations.
+The system SHALL attribute statements from the video or supplied description to their evidence source, not present them as verified current business facts. It MUST NOT imply external verification of prices, opening hours, addresses, recommendations, or the supplied description's match to a live post.
 
 #### Scenario: Video states a price
 - **WHEN** the creator states a price for a recommended dish
 - **THEN** any included price is attributed to the video and is not represented as verified current pricing
 
+#### Scenario: Supplied description states a location or price
+- **WHEN** the supplied description states a location or price for a recommended place
+- **THEN** any included detail is attributed to the supplied description
+- **AND** it is not represented as verified live-post content or current business information
+
 ### Requirement: Structured result validation
-Before saving a successful result, the system SHALL validate its schema, evidence identifiers, and timestamp bounds against the run bundle. Malformed or unsupported output MUST produce an explicit interpretation/validation error, not a successful empty list.
+The system SHALL validate supported schema versions, evidence identifiers, citation types, and timestamp bounds before saving success. Version-2 contracts SHALL support timed video-evidence and untimed description references; valid version-1 data SHALL retain timed-only semantics without saved-file changes. Malformed or unsupported output MUST fail explicitly, not become an empty extraction.
 
 #### Scenario: Invalid evidence reference
 - **WHEN** the model returns an evidence identifier absent from the run bundle or a timestamp outside the video duration
@@ -81,13 +101,28 @@ Before saving a successful result, the system SHALL validate its schema, evidenc
 - **WHEN** the model response cannot be parsed into the required result schema
 - **THEN** the run reports an interpretation/validation failure and does not claim successful extraction
 
+#### Scenario: Citation timing does not match the evidence type
+- **WHEN** a result assigns a video timestamp to a description citation or omits a required timestamp from a speech, subtitle, or frame citation
+- **THEN** validation rejects the result explicitly
+- **AND** it does not substitute `00:00`, drop the citation, or turn the failure into an empty extraction
+
+#### Scenario: Existing version-1 data is read
+- **WHEN** a valid version-1 bundle or result with timed-only evidence is loaded
+- **THEN** it retains its original meaning and remains usable without rewriting the saved input
+- **AND** unknown schema versions or untimed references disguised as version-1 data are rejected
+
 ### Requirement: Readable Hebrew reply
-The normal reply SHALL be readable Hebrew text, not raw structured data. It MUST list recommendation names and concise evidence-supported descriptions, flag uncertainty, preserve available source spellings of names, and include the supplied source URL or local source identifier.
+The normal reply SHALL be readable Hebrew text, not raw structured data. It MUST list recommendation names and concise evidence-supported descriptions, flag uncertainty, preserve available source spellings of names, and include the supplied source URL or local source identifier. It MUST show video timestamps for timed support and a Hebrew post-description source label for untimed support, without fabricating a video timestamp.
 
 #### Scenario: English place name
 - **WHEN** an English/Hebrew video yields a recommendation with an evidenced English place name
 - **THEN** the reply preserves that name and uses Hebrew for the description and surrounding text
 - **AND** the retained structured result remains available separately
+
+#### Scenario: Reply cites only the supplied description
+- **WHEN** a recommendation is supported only by retained post-description evidence
+- **THEN** its Hebrew reply identifies the supplied post description as the supporting source
+- **AND** it does not display a fabricated video timestamp such as `00:00`
 
 ### Requirement: Explicit empty extraction
 The system SHALL treat a valid result containing no positive recommendations as successful empty extraction and state that outcome in Hebrew.
@@ -98,9 +133,14 @@ The system SHALL treat a valid result containing no positive recommendations as 
 - **AND** the empty result and its evidence bundle are retained
 
 ### Requirement: Re-interpretation from retained evidence
-The system SHALL support re-running interpretation from a retained evidence bundle without acquiring the original video or re-transcribing it. A new attempt MUST preserve prior successful results and record the profile and model used.
+The system SHALL support re-running interpretation from a retained evidence bundle, including any retained post description, without acquiring the original video, re-transcribing it, rereading the supplied description file, or fetching a source URL. A new attempt MUST preserve prior successful results and record the profile and model used.
 
 #### Scenario: User revises instructions
 - **WHEN** a user re-interprets an existing bundle with another extraction profile
 - **THEN** the system uses its retained text and frames and saves a distinct validated result and reply
 - **AND** earlier successful outputs remain available
+
+#### Scenario: Reinterpretation uses a retained description
+- **WHEN** an existing bundle contains post-description evidence but its supplied description file is unavailable
+- **THEN** reinterpretation uses the retained description alongside the other retained evidence
+- **AND** no description-file read or URL acquisition is required
