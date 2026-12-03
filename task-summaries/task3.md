@@ -8,9 +8,9 @@ the response, produce a readable Hebrew reply, and save a separate durable
 attempt. Existing evidence can be re-interpreted with another profile without
 processing the original video again.
 
-The implementation is available, but this is **not yet real-reel quality
-acceptance**. The OpenSpec checklist currently marks 3.3 through 3.5 complete;
-3.1 and 3.2 remain unchecked. This summary does not change those tracking entries.
+Steps **3.1 through 3.5 are marked complete** in OpenSpec. The previously
+unchecked 3.1/3.2 entries have been reconciled with their completed implementation.
+This is **not yet real-reel quality acceptance**, which remains task 5.1.
 
 ### 3.1 - Connect the isolated Copilot SDK adapter
 
@@ -159,7 +159,7 @@ Focused checks cover isolation, complete 40-frame delivery, profile invariants,
 validation/rendering, durable publication order, simulated write/fsync/rename
 failures, and preservation of earlier successful attempts.
 
-The latest CLI/bundle/adapter/attempt selection passed **122 tests**. Its
+At the Task 3 checkpoint, the CLI/bundle/adapter/attempt selection passed **122 tests**. Its
 extraction-to-reinterpretation check used a real synthetic silent video and
 FFmpeg, with mocked Copilot responses. It removed the original inputs, relocated
 the bundle, changed the profile, and verified that retained descriptions still
@@ -172,17 +172,17 @@ Important remaining boundaries:
 - Schema validation and Hebrew-letter checks do not prove accurate recognition,
   recommendation classification, factual grounding, or fluent Hebrew.
 - More supplied reels belong to **task 5.1 evaluation**, not model fine-tuning.
-- **Automatic temporary-media cleanup remains task 4.1.** Audio and worker files
-  are still retained after success; original inputs and retained evidence are
-  never cleanup targets here.
+- Temporary-media cleanup is covered separately by **task 4.1**, now marked
+  complete. Task 3 itself does not delete media; original inputs and retained
+  evidence must remain preserved.
 - Private text/images can remain in bundles and replies; keep run output outside Git.
 
 ## Checkpoint after 3.5
 
-Steps **3.3 through 3.5 are marked complete** in OpenSpec. Implementations for
-3.1 and 3.2 are present, but their existing unchecked entries remain unchanged.
-Overall tracked progress is **12 of 19 tasks**.
+Steps **3.1 through 3.5 are marked complete** in OpenSpec.
+Current overall tracked progress after the checklist correction is **16 of 19
+tasks**, including the separately completed task 4 work.
 
 The CLI can now produce saved Hebrew recommendations and re-interpret retained
-evidence. Cleanup, remaining operational documentation, real-reel acceptance,
-and final full-slice verification are still pending.
+evidence. Media lifecycle and operational documentation are covered by task 4;
+real-reel acceptance and final full-slice verification remain task 5.
