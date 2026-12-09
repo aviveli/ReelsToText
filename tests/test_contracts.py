@@ -137,6 +137,51 @@ def test_result_timestamps_accept_video_boundaries(timestamp, bundle_payload, re
     assert result.recommendations[0].evidence_refs[0].timestamp_seconds == timestamp
 
 
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize(
+    "evidence_id,timestamp,detail",
+    [
+        ("speech-1", 1.0, False),
+        ("speech-1", 4.1, True),
+        ("subtitle-1", 0.4, True),
+        ("frame-1", 4.9, False),
+    ],
+)
+def test_rejects_timestamps_from_the_wrong_source_position(
+    version, evidence_id, timestamp, detail, bundle_payload, result_payload
+):
+    bundle_payload["schema_version"] = result_payload["schema_version"] = version
+    bundle_payload["evidence"][0]["start_seconds"] = 2.0
+    item = result_payload["recommendations"][0]
+    item["evidence_refs"][0]["timestamp_seconds"] = 2.0
+    ref = {"evidence_id": evidence_id, "timestamp_seconds": timestamp}
+    if detail:
+        item["details"] = [{"label_he": "Price", "value": "20", "evidence_refs": [ref]}]
+    else:
+        item["evidence_refs"] = [ref]
+    with pytest.raises(ResultValidationError, match="cited source"):
+        validate_result(json.dumps(result_payload), EvidenceBundle.model_validate(bundle_payload))
+
+
+@pytest.mark.parametrize("evidence_id,timestamp", [("speech-1", 0.0), ("subtitle-1", 3.0)])
+def test_accepts_cited_segment_boundaries(evidence_id, timestamp, bundle_payload, result_payload):
+    result_payload["recommendations"][0]["evidence_refs"] = [
+        {"evidence_id": evidence_id, "timestamp_seconds": timestamp}
+    ]
+    validate_result(json.dumps(result_payload), EvidenceBundle.model_validate(bundle_payload))
+
+
+def test_accepts_minor_frame_timestamp_rounding(bundle_payload, result_payload):
+    bundle_payload["evidence"][2]["timestamp_seconds"] = 5.123456789
+    result_payload["recommendations"][0]["evidence_refs"] = [
+        {"evidence_id": "frame-1", "timestamp_seconds": 5.12346}
+    ]
+    result = validate_result(
+        json.dumps(result_payload), EvidenceBundle.model_validate(bundle_payload)
+    )
+    assert result.recommendations[0].evidence_refs[0].timestamp_seconds == 5.12346
+
+
 def test_validates_detail_evidence_too(bundle_payload, result_payload):
     detail = {
         "label_he": "\u05de\u05d7\u05d9\u05e8",

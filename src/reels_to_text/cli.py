@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from reels_to_text.bundles import collect_evidence, load_manifest
-from reels_to_text.copilot_adapter import CopilotSettings
+from reels_to_text.copilot_adapter import DEFAULT_COPILOT_MODEL, CopilotSettings
 from reels_to_text.descriptions import collect_description
 from reels_to_text.extraction import reinterpret_bundle
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
@@ -103,11 +103,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "reinterpret", help="Send retained evidence to Copilot without re-running media collection."
     )
     reinterpret.add_argument("run_directory", type=Path)
+    for command in (speech, collect, extract, reinterpret):
+        command.add_argument(
+            "--evidence-matching",
+            action="store_true",
+            help="Experimental short speech passages and frame/text matching; off by default.",
+        )
     for command in (extract, reinterpret):
         command.add_argument(
             "--copilot-home", type=Path, required=True, help="Existing authenticated Copilot home."
         )
-        command.add_argument("--copilot-model", default="claude-haiku-4.5")
+        command.add_argument("--copilot-model", default=DEFAULT_COPILOT_MODEL)
         command.add_argument(
             "--interpretation-timeout", type=_positive_timeout, default=180.0, metavar="SECONDS"
         )
@@ -164,6 +170,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 home=str(args.copilot_home),
                 model=args.copilot_model,
                 timeout_seconds=args.interpretation_timeout,
+                evidence_matching=args.evidence_matching,
             )
         except ValidationError as error:
             parser.error(f"Invalid Copilot settings: {error}")
@@ -231,6 +238,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     language=args.language,
                     cpu_threads=args.cpu_threads,
                     timeout_seconds=args.transcription_timeout,
+                    evidence_matching=args.evidence_matching,
                 )
             except ValidationError as error:
                 parser.error(f"Invalid transcription settings: {error}")

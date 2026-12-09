@@ -2,12 +2,12 @@
 
 ## Purpose
 
-Provide bounded local video processing, timestamped video evidence, and separate optional post-description evidence without deleting user-owned source files.
+Provide bounded local video processing with subtitle-first text evidence, optional visual coverage, separate post-description evidence, and safe handling of user-owned files.
 
 ## ADDED Requirements
 
 ### Requirement: Bounded local video intake
-The system SHALL accept a readable local video with a finite positive duration of at most 180 seconds. It MUST reject invalid or longer inputs before transcription or interpretation, without silently truncating them.
+The system SHALL accept a readable local video with a finite positive duration of at most 180 seconds. It MUST reject invalid or longer inputs before transcription or interpretation, without silently truncating them. Missing subtitles or unsupported subtitle lookup MUST NOT make an otherwise valid video ineligible.
 
 #### Scenario: Accepted duration boundary
 - **WHEN** a readable video has a duration of exactly 180 seconds
@@ -22,34 +22,78 @@ The system SHALL accept a readable local video with a finite positive duration o
 - **THEN** processing stops with an explicit input error and no successful result
 
 ### Requirement: Timestamped speech evidence
-The system SHALL use local speech recognition first for English, Hebrew, and mixed English/Hebrew audio. Speech evidence MUST retain original-language text and video-relative timestamps. A missing audio stream SHALL be recorded as absent evidence, not a transcription failure.
+The system SHALL complete subtitle discovery before starting local English/Hebrew speech recognition. It SHALL use recognition when captions are absent or inadequate and support supplementary recognition when caption coverage is uncertain. Speech MUST retain original-language text and video-relative timestamps. Missing audio SHALL be recorded as absent evidence, not a transcription failure.
 
 #### Scenario: Mixed-language speech
-- **WHEN** a supported video contains English and Hebrew speech
+- **WHEN** a supported video contains English and Hebrew speech and recognition is needed after subtitle discovery
 - **THEN** transcription is attempted locally and its segments retain video-relative start and end timestamps
 
 #### Scenario: Silent video
 - **WHEN** a video has no audio stream or no recognized speech
-- **THEN** the bundle records that condition and visual processing continues
+- **THEN** the bundle records that condition and processing continues with the remaining text evidence
+- **AND** visual processing is not required in the text-supported mode
+
+#### Scenario: Caption coverage is uncertain
+- **WHEN** usable captions exist but their speech coverage is uncertain and audio is available
+- **THEN** supplementary local recognition can retain speech alongside the subtitle cues
+- **AND** the bundle records why both sources were collected without overwriting either
+
+### Requirement: Subtitle-first discovery
+The system SHALL check supplied subtitle files and supported embedded tracks before starting speech recognition. It SHALL attempt supported downloadable-track lookup only on an explicit request for the intended source. Lookup MUST be bounded and distinguish found, absent, unsupported, failed, and not-requested outcomes. A provenance URL or description link alone MUST NOT trigger network access.
+
+#### Scenario: Ordered lookup and fallback
+- **WHEN** a video needs processing and an authorized subtitle lookup is supported
+- **THEN** subtitle discovery and any requested retrieval finish before recognition starts
+- **AND** absent or unusable captions lead to local speech recognition when audio is available
+
+#### Scenario: Provider does not expose subtitles
+- **WHEN** the current provider cannot expose downloadable subtitle tracks
+- **THEN** the bundle records unsupported lookup, not proof that the reel has no native captions
+- **AND** processing can continue with local recognition and the supplied description
+
+#### Scenario: Automatic lookup fails
+- **WHEN** a bounded automatic subtitle lookup fails
+- **THEN** the failure and fallback reason are visible and retained
+- **AND** the failure is not relabeled as confirmed absence or successful retrieval
+
+#### Scenario: Provenance is not retrieval consent
+- **WHEN** a source URL is supplied only as provenance and no subtitle lookup is explicitly requested
+- **THEN** that URL is not fetched and remote lookup is recorded as not requested
 
 ### Requirement: Separate subtitle evidence
-The system SHALL collect supported embedded or explicitly supplied subtitle tracks as timestamped evidence separate from speech recognition. Burned-in captions MUST be treated as image content, not assumed to be an available subtitle track.
+The system SHALL retain usable supported embedded, supplied, or explicitly retrieved subtitle cues as timestamped evidence separate from speech recognition and descriptions. It MUST preserve track provenance and reject invalid supplied files explicitly. Parsing success MUST NOT be presented as proof of complete or accurate speech coverage. Burned-in captions are image content, not a separate track.
 
 #### Scenario: Subtitle track is available
 - **WHEN** a supported subtitle track accompanies the video
 - **THEN** its cues are retained separately with their timestamps and source type
 
+#### Scenario: Explicitly supplied subtitles are invalid
+- **WHEN** a supplied subtitle file cannot be read or parsed into valid timed cues
+- **THEN** collection reports an explicit subtitle error before interpretation
+- **AND** the file is not silently discarded or relabeled as absent
+
+#### Scenario: Automatic captions are unusable
+- **WHEN** automatically discovered cues are empty, malformed, or incompatible with the video timeline
+- **THEN** the unusable-track outcome and reason are recorded visibly
+- **AND** the system can fall back to local recognition without treating those cues as valid evidence
+
 #### Scenario: Only burned-in captions exist
 - **WHEN** captions are visible in the video but no subtitle track is available
-- **THEN** the absence of a separate track is recorded and frames remain available for interpretation
+- **THEN** the absence of a separate track is recorded without claiming that the pixels were transcribed
+- **AND** text-supported processing can use speech and descriptions while disclosing unanalysed visual content
 
 ### Requirement: Visual coverage independent of speech
-The system SHALL collect timestamped frames across the video's timeline, including silent sections, under a documented sampling policy and finite frame-count limit. It MUST disclose that sampling can miss brief visual content.
+In an explicitly selected multimodal run, the system SHALL collect timestamped frames across the timeline, including silent sections, under a documented policy and finite count limit. It MUST disclose that sampling can miss brief content. Text-supported MVP runs SHALL NOT require frame collection and MUST disclose that visual-only information was not analysed.
 
 #### Scenario: Silent section includes a place name
-- **WHEN** a video includes a silent section within the sampling coverage
+- **WHEN** a multimodal video run includes a silent section within the sampling coverage
 - **THEN** frame selection does not exclude that section because no speech was detected
 - **AND** selected frames retain timestamps and stable evidence identifiers
+
+#### Scenario: Text-supported video has only visual recommendations
+- **WHEN** text-supported mode receives no usable recommendation text but the video may contain visual-only recommendations
+- **THEN** no visual names or details are invented
+- **AND** the run discloses its text-only coverage rather than claiming the whole video contains no recommendations
 
 ### Requirement: Separate optional post-description evidence
 The system SHALL accept an optional local UTF-8 post/reel description (BOM allowed; at most 64 KiB) as separate untimed evidence associated with the video by the user. It MUST retain the text, a stable identifier, supplied-file path/SHA-256 identity, and optional source URL. It MUST NOT fabricate video timestamps, silently truncate input, or present the text as verified live-post content.
@@ -60,7 +104,7 @@ The system SHALL accept an optional local UTF-8 post/reel description (BOM allow
 - **AND** its evidence identifier has no fabricated video timestamp
 
 #### Scenario: No description is supplied
-- **WHEN** the user supplies a video, optionally with a source URL, but no description file
+- **WHEN** the user supplies a video, optionally with a provenance-only source URL, but no description file or explicit online subtitle-lookup request
 - **THEN** description evidence is recorded as absent and video processing can continue
 - **AND** the system does not fetch the URL or invent a description
 
@@ -74,12 +118,17 @@ The system SHALL accept an optional local UTF-8 post/reel description (BOM allow
 - **THEN** those URLs remain text evidence and do not trigger acquisition requests
 
 ### Requirement: Inspectable evidence bundle
-The system SHALL retain a local run bundle containing source identity, duration, transcript segments, subtitle cues when available, selected frames, supplied description text and provenance when available, and evidence identifiers. An optional source URL MUST be preserved as provenance only, not fetched by this slice.
+The system SHALL retain source identity, duration, collected speech/subtitles, descriptions and provenance, evidence identifiers, subtitle-discovery outcomes, routing reasons, and the chosen evidence scope. Frames SHALL be retained when collected in multimodal mode. Source URLs MUST remain provenance-only unless a separate subtitle-lookup request authorizes retrieval.
 
 #### Scenario: Evidence is collected successfully
 - **WHEN** evidence collection completes
-- **THEN** the retained bundle permits inspection of the collected text and frames without the original video
+- **THEN** the retained bundle permits inspection of the collected text and any collected frames without the original video
 - **AND** source identity and any supplied source URL remain available
+
+#### Scenario: Both captions and speech are retained
+- **WHEN** recognition supplements a subtitle track
+- **THEN** both evidence sources, their provenance, and the routing reason remain inspectable
+- **AND** captions are not silently replaced by the recognition output
 
 #### Scenario: Supplied description file is no longer available
 - **WHEN** a bundle containing a collected post description is inspected after its supplied input file becomes unavailable

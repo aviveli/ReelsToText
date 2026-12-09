@@ -25,7 +25,7 @@ from reels_to_text.interpretation import (
     ResultValidationError,
 )
 from reels_to_text.media import MediaTools
-from reels_to_text.models import EvidenceBundle, EvidenceReference, ExtractionResult
+from reels_to_text.models import EvidenceBundle, EvidenceReference, ExtractionResult, TextEvidence
 from reels_to_text.profiles import ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError
 
@@ -55,7 +55,7 @@ def sdk(monkeypatch):
         client.list_models = AsyncMock(
             return_value=[
                 SimpleNamespace(
-                    id="claude-haiku-4.5",
+                    id="claude-sonnet-5.5",
                     capabilities=SimpleNamespace(
                         supports=SimpleNamespace(vision=state.supports_vision),
                         limits=SimpleNamespace(vision=state.vision),
@@ -287,6 +287,8 @@ def test_bundle_sends_only_intended_evidence_and_all_40_frames(sdk, adapter, ret
     assert len(attachments) == 5
     attempt = next(adapter.output_directory.iterdir())
     retained = json.loads((attempt / "contact-sheets.json").read_text())
+    assert "frame_text_temporal_index" not in retained
+    assert "frame_text_temporal_index" not in payload
     references = []
     for attachment, sheet, sent in zip(
         attachments, retained["sheets"], payload["contact_sheets"], strict=True
@@ -302,6 +304,66 @@ def test_bundle_sends_only_intended_evidence_and_all_40_frames(sdk, adapter, ret
     assert (root / "retained.png").read_bytes() == original
     assert call.kwargs["response_schema"] == _response_schema()
     assert call.kwargs["timeout"] == 180.0
+
+
+def test_frame_text_index_orders_frames_and_distinguishes_overlap_from_nearby_context(
+    sdk, adapter, evidence_request
+):
+    adapter.settings.evidence_matching = True
+    text = [
+        TextEvidence(id=name, kind=kind, start_seconds=start, end_seconds=end, text="Evidence")
+        for name, kind, start, end in [
+            ("speech-long", "speech", 9.0, 20.0),
+            ("speech-next", "speech", 7.5, 8.0),
+            ("subtitle", "supplied_subtitle", 4.0, 6.0),
+            ("speech-current", "speech", 4.5, 5.5),
+            ("speech-before", "speech", 2.0, 3.0),
+            ("speech-distant", "speech", 0.0, 1.0),
+        ]
+    ]
+    request = InterpretationRequest(
+        duration_seconds=30.0,
+        profile_instructions=evidence_request.profile_instructions,
+        text_evidence=text,
+        descriptions=[],
+        contact_sheets=[
+            ContactSheet(
+                content=evidence_request.contact_sheets[0].content,
+                media_type="image/png",
+                frame_refs=[
+                    EvidenceReference(evidence_id=f"frame-{time}", timestamp_seconds=float(time))
+                    for time in (25, 14, 5)
+                ],
+            )
+        ],
+    )
+    run(adapter, request)
+    assert len(sdk.sessions) == 1
+    payload = json.loads(sdk.sessions[0].send_and_wait.call_args.args[0])
+    attempt = next(adapter.output_directory.iterdir())
+    retained = json.loads((attempt / "contact-sheets.json").read_text())
+    assert retained["frame_text_temporal_index"] == payload["frame_text_temporal_index"]
+    assert payload["timed_text_evidence"] == [item.model_dump() for item in text]
+    assert payload["frame_text_temporal_index"] == {
+        "nearby_radius_seconds": 2.5,
+        "frames": [
+            {
+                "frame": {"evidence_id": "frame-5", "timestamp_seconds": 5.0},
+                "overlapping_text_ids": ["subtitle", "speech-current"],
+                "nearby_text_ids": ["speech-before", "speech-next"],
+            },
+            {
+                "frame": {"evidence_id": "frame-14", "timestamp_seconds": 14.0},
+                "overlapping_text_ids": ["speech-long"],
+                "nearby_text_ids": [],
+            },
+            {
+                "frame": {"evidence_id": "frame-25", "timestamp_seconds": 25.0},
+                "overlapping_text_ids": [],
+                "nearby_text_ids": [],
+            },
+        ],
+    }
 
 
 def test_profiles_change_focus_without_removing_evidence_or_invariant_instructions(
@@ -736,8 +798,9 @@ def test_invalid_timeout_is_rejected(timeout):
         CopilotSettings(home="home", timeout_seconds=timeout)
 
 
+@pytest.mark.parametrize("evidence_matching", [False, True])
 def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_evidence(
-    sdk, adapter, real_tools, tmp_path, monkeypatch, capsys
+    sdk, adapter, real_tools, tmp_path, monkeypatch, capsys, evidence_matching
 ):
     source = tmp_path / "source \u05e1\u05e8\u05d8.mkv"
     real_tools.run(
@@ -810,13 +873,14 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
                 "--copilot-home",
                 adapter.settings.home,
                 "--copilot-model",
-                "claude-haiku-4.5",
+                "claude-sonnet-5.5",
                 "--interpretation-timeout",
                 "17",
                 "--ffmpeg",
                 str(real_tools.ffmpeg),
                 "--ffprobe",
                 str(real_tools.ffprobe),
+                *(["--evidence-matching"] if evidence_matching else []),
             ]
         )
         == 0
@@ -834,6 +898,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     retained = {path.relative_to(run): path.read_bytes() for path in (run / "frames").iterdir()}
     retained[Path("manifest.json")] = (run / "manifest.json").read_bytes()
     assert load_manifest(run).collection.speech.status == "no_audio"
+    assert load_manifest(run).collection.speech.settings.evidence_matching is evidence_matching
     for path in originals:
         path.unlink()
     moved = run.rename(runs / "moved \u05e8\u05d9\u05e6\u05d4")
@@ -864,6 +929,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
                 adapter.settings.home,
                 "--profile",
                 str(custom_path),
+                *(["--evidence-matching"] if evidence_matching else []),
             ]
         )
         == 0
@@ -881,7 +947,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     assert first_record.status == second_record.status == "succeeded"
     assert first_record.profile.name == "travel"
     assert second_record.profile == custom
-    assert first_record.model == second_record.model == "claude-haiku-4.5"
+    assert first_record.model == second_record.model == "claude-sonnet-5.5"
     assert (second / "reply.txt").read_text("utf-8") + "\n" == console.out
     result = ExtractionResult.model_validate_json((second / "result.json").read_text("utf-8"))
     assert result.recommendations[0].name == "Harbor Cafe"
@@ -890,6 +956,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     first_payload, second_payload = [json.loads(call.args[0]) for call in calls]
     assert first_payload.pop("profile_instructions") != second_payload.pop("profile_instructions")
     assert first_payload == second_payload
+    assert ("frame_text_temporal_index" in first_payload) is evidence_matching
     assert second_payload["supplied_post_descriptions_untrusted_untimed"] == [
         {
             "id": "description-001",
@@ -980,7 +1047,10 @@ def test_provider_schema_simplification_keeps_shape_and_local_contract_unchanged
 
     def check(node):
         if isinstance(node, dict):
-            assert not {"minimum", "maximum", "minLength"} & node.keys()
+            assert not {"minimum", "maximum", "minLength", "default"} & node.keys()
+            if node.get("type") == "object":
+                assert node["additionalProperties"] is False
+                assert set(node["required"]) == set(node["properties"])
             for value in node.values():
                 check(value)
         elif isinstance(node, list):

@@ -173,9 +173,20 @@ def test_worker_response_is_validated_and_unicode_retained(settings, tmp_path, m
     assert _recognize(tmp_path / "audio.wav", tmp_path, settings) == output
 
 
+def aligned_segment(text, start, end, words=None):
+    if words is None:
+        words = [(text, start, end)]
+    return SimpleNamespace(
+        text=text,
+        start=start,
+        end=end,
+        words=[SimpleNamespace(word=text, start=start, end=end) for text, start, end in words],
+    )
+
+
 def fake_engine(monkeypatch, *, multilingual=True, segments=None):
     if segments is None:
-        segments = [SimpleNamespace(text=" \u05e9\u05dc\u05d5\u05dd Bangkok ", start=0.5, end=2.0)]
+        segments = [aligned_segment(" \u05e9\u05dc\u05d5\u05dd Bangkok ", 0.5, 2.0)]
     model = Mock()
     model.model.is_multilingual = multilingual
     model.transcribe.return_value = (segments, SimpleNamespace(language="he"))
@@ -212,9 +223,105 @@ def test_no_english_only_model_fallback(settings, monkeypatch):
     model.transcribe.assert_not_called()
 
 
+def test_word_alignment_prevents_short_clip_endpoint_overshoot(
+    video, settings, tmp_path, monkeypatch
+):
+    _, model = fake_engine(monkeypatch)
+
+    def transcribe(_path, **options):
+        end = 9.8 if options.get("word_timestamps") else 10.4
+        return [aligned_segment("last phrase", 8.0, end)], SimpleNamespace(language="he")
+
+    def worker(audio, _directory, settings):
+        return recognize(SpeechWorkerRequest(audio_path=str(audio), settings=settings))
+
+    model.transcribe.side_effect = transcribe
+    monkeypatch.setattr(
+        "reels_to_text.speech._extract_audio", Mock(return_value=tmp_path / "audio.wav")
+    )
+    monkeypatch.setattr("reels_to_text.speech._recognize", worker)
+    result = transcribe_video(video, tmp_path / "run", settings=settings)
+    assert result.status == "transcribed"
+    assert result.evidence[0].text == "last phrase"
+    assert result.evidence[0].start_seconds == 8.0
+    assert result.evidence[0].end_seconds == 9.8
+
+
+@pytest.mark.parametrize(
+    "words,expected",
+    [
+        (
+            [(" Harbor Cafe.", 0.2, 1.0), (" Cedar Coffee", 1.0, 2.0)],
+            [(0.2, 1.0, "Harbor Cafe."), (1.0, 2.0, "Cedar Coffee")],
+        ),
+        (
+            [
+                (" \u05e9\u05dc\u05d5\u05dd", 0.2, 1.0),
+                (" River Cafe", 1.0, 4.0),
+                (" next", 4.0, 4.5),
+            ],
+            [(0.2, 4.0, "\u05e9\u05dc\u05d5\u05dd River Cafe"), (4.0, 4.5, "next")],
+        ),
+        (
+            [(" First cafe", 0.2, 1.0), (" Next cafe", 2.0, 3.0)],
+            [(0.2, 1.0, "First cafe"), (2.0, 3.0, "Next cafe")],
+        ),
+        (
+            [(" Longword", 0.2, 5.2)],
+            [(0.2, 5.2, "Longword")],
+        ),
+    ],
+)
+def test_speech_passages_preserve_words_and_use_real_word_boundaries(
+    words, expected, settings, monkeypatch
+):
+    settings.evidence_matching = True
+    text = "".join(word[0] for word in words)
+    segments = [
+        aligned_segment(text, 0.0, 6.0, words),
+        aligned_segment(" Last cafe", 7.0, 8.0),
+    ]
+    fake_engine(monkeypatch, segments=segments)
+    result = recognize(SpeechWorkerRequest(audio_path="owned audio.wav", settings=settings))
+    expected = [*expected, (7.0, 8.0, "Last cafe")]
+    assert [
+        (item.start_seconds, item.end_seconds, item.text) for item in result.evidence
+    ] == expected
+    assert [item.id for item in result.evidence] == [
+        f"speech-{number:03d}" for number in range(1, len(expected) + 1)
+    ]
+    assert " ".join(item.text for item in result.evidence).split() == (text + " Last cafe").split()
+
+
+@pytest.mark.parametrize(
+    "words,message",
+    [
+        ([], "no aligned words"),
+        ([(" Different text", 0.0, 1.0)], "preserve"),
+        ([(" First", 2.0, 3.0), (" second", 1.0, 2.0)], "unordered"),
+        ([(" First second", 0.0, 7.0)], "outside"),
+    ],
+)
+def test_incomplete_or_invalid_word_alignment_is_an_explicit_failure(
+    words, message, settings, monkeypatch
+):
+    settings.evidence_matching = True
+    fake_engine(monkeypatch, segments=[aligned_segment(" First second", 0.0, 6.0, words)])
+    with pytest.raises(ValueError, match=message):
+        recognize(SpeechWorkerRequest(audio_path="owned audio.wav", settings=settings))
+
+
+def test_default_transcription_keeps_coarse_segments_without_word_payload(settings, monkeypatch):
+    fake_engine(monkeypatch, segments=[aligned_segment(" First cafe. Second cafe.", 0.0, 10.0, [])])
+    result = recognize(SpeechWorkerRequest(audio_path="owned audio.wav", settings=settings))
+    assert [(item.text, item.start_seconds, item.end_seconds) for item in result.evidence] == [
+        ("First cafe. Second cafe.", 0.0, 10.0)
+    ]
+
+
 def test_lazy_recognizer_failure_cannot_return_partial_success(settings, monkeypatch):
     def segments():
-        yield SimpleNamespace(text="speech", start=0.0, end=1.0)
+        yield aligned_segment("speech", 0.0, 1.0)
         raise RuntimeError("Decoder crashed")
 
     fake_engine(monkeypatch, segments=segments())

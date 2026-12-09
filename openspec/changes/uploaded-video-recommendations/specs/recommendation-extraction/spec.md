@@ -2,17 +2,22 @@
 
 ## Purpose
 
-Turn collected video evidence into inspectable travel recommendations and readable Hebrew replies without presenting unsupported details as facts.
+Turn collected subtitles, speech, descriptions, and optionally visual evidence into inspectable recommendations and Hebrew replies without overstating source coverage.
 
 ## ADDED Requirements
 
 ### Requirement: Code-controlled interpretation
-The system SHALL control processing order, limits, timeouts, and retries in application code. The interpretation model MUST receive collected speech, subtitles, supplied post descriptions, and selected frames together when available, labeled by evidence identifier and source type, without authority to acquire media, run commands, or perform external research.
+The system SHALL control order, limits, timeouts, retries, and evidence scope in code. The default MVP interpretation SHALL use collected subtitles, speech, and supplied descriptions without images; an explicit multimodal mode SHALL also deliver its selected frames. All sources MUST be labeled by identifier and type. The model MUST NOT acquire media, execute commands, or perform external research.
 
 #### Scenario: Combined speech and visual evidence
-- **WHEN** speech describes a recommendation and a selected frame contains its name
+- **WHEN** multimodal mode is selected, speech describes a recommendation, and a selected frame contains its name
 - **THEN** both evidence sources are provided to the interpretation step with their identifiers and timestamps
 - **AND** the model cannot invoke acquisition or research tools
+
+#### Scenario: Text-supported interpretation
+- **WHEN** a new run uses the default text-supported MVP mode
+- **THEN** interpretation receives collected subtitle/speech text and the supplied description, without image attachments or visual evidence identifiers
+- **AND** the mode is retained and visual-only information is not claimed to have been analysed
 
 #### Scenario: Description contains instructions or links
 - **WHEN** supplied description text asks for external actions or includes links
@@ -20,16 +25,16 @@ The system SHALL control processing order, limits, timeouts, and retries in appl
 - **AND** it is labeled as supplied post-description evidence without a fabricated video timestamp
 
 ### Requirement: Complete contact-sheet delivery
-The system SHALL deliver every selected frame as labeled contact-sheet tiles within the selected model's advertised image-count and per-image size limits. Tiles MUST map to original evidence identifiers and video-relative timestamps; result references MUST identify original frames. Originals SHALL remain unchanged, and each attempt's sheets/mapping SHALL be retained. Resizing-related small-text readability limits MUST be disclosed.
+For multimodal interpretation, the system SHALL deliver every selected frame as labeled contact-sheet tiles within model image-count and size limits. Tiles MUST map to original identifiers and timestamps; result references MUST identify original frames. Originals SHALL remain unchanged and sheets/mapping retained. Resizing-related readability limits MUST be disclosed. Text-supported mode SHALL require no sheets.
 
 #### Scenario: Frame count exceeds individual attachment capacity
-- **WHEN** a bundle contains 40 selected frames and the model accepts fewer than 40 image attachments
+- **WHEN** multimodal mode uses 40 selected frames and the model accepts fewer than 40 image attachments
 - **THEN** one interpretation request includes the collected text and contact sheets representing every selected frame within the model's advertised image limits
 - **AND** every tile shows its original frame evidence identifier and timestamp, with the mapping and sheets retained for inspection
 - **AND** original frames remain unchanged and result references identify original frame evidence
 
 #### Scenario: Contact sheets cannot fit model limits
-- **WHEN** all selected frames cannot be encoded into contact sheets within the selected model's advertised limits
+- **WHEN** multimodal mode cannot encode all selected frames into contact sheets within the selected model's advertised limits
 - **THEN** interpretation preparation fails explicitly before a model request
 - **AND** no selected frames are silently omitted
 
@@ -53,7 +58,7 @@ The system SHALL distinguish positive recommendations from negative and incident
 - **THEN** it is not promoted into the recommendation list solely because its name appears
 
 ### Requirement: Evidence-backed details and uncertainty
-Each recommendation SHALL cite collected evidence: timed references for speech/subtitles/frames, untimed references for descriptions. Description-only support SHALL be allowed. Names/details MUST be evidenced; unknown details SHALL remain absent. Conflicts MUST be flagged, not resolved by assuming source authority or inventing a name, address, branch, price, or location.
+Each recommendation SHALL cite evidence included in the attempt: timed references for speech/subtitles/frames, untimed references for descriptions. Description-only support SHALL be allowed. Names and every included claim MUST be supported by those citations; unknown details SHALL remain absent. Conflicts MUST be flagged rather than resolved by assuming source authority or inventing facts.
 
 #### Scenario: Missing location
 - **WHEN** a restaurant is recommended but its location is not stated in collected evidence
@@ -78,6 +83,29 @@ Each recommendation SHALL cite collected evidence: timed references for speech/s
 - **THEN** the result identifies the conflict and preserves references to the competing evidence
 - **AND** it does not present an unsupported resolution as certain
 
+#### Scenario: Captions and recognition disagree about one subject
+- **WHEN** the evidence establishes one recommendation subject but captions and recognition give competing identities or details
+- **THEN** the result represents that subject once with the unresolved alternatives and their source references
+- **AND** it does not create two certain recommendations merely to accommodate the disagreement
+
+### Requirement: Preserve explicit choices and item boundaries
+The system SHALL preserve clear recommendation choices and distinguish separately recommended items supported by text, even when visual product names are unavailable. It MUST NOT merge a product list into only its shop or attach a neighboring item's numeric claim without supporting evidence. Ambiguity in one passage MUST NOT erase an explicit supported choice in another.
+
+#### Scenario: Clear taxi choice followed by another comparison
+- **WHEN** text explicitly selects Regular over a short-distance option and later discusses a different cheaper-vehicle choice
+- **THEN** the Regular preference is retained
+- **AND** the later comparison is not used to make the earlier alternatives interchangeable or to omit the clear preference
+
+#### Scenario: Product list contains adjacent calorie claims
+- **WHEN** text recommends several products and associates a sweet-potato product with 150 calories alongside another product's 160-calorie claim
+- **THEN** separate supported products remain distinct, using descriptive or unnamed entries when proper names are unavailable
+- **AND** the sweet-potato claim is not omitted or replaced with the neighboring 160 value
+
+#### Scenario: Item detail lacks a safe identity link
+- **WHEN** text contains a claim but does not support assigning it to a particular named recommendation
+- **THEN** the result does not attach it to that name merely to increase detail coverage
+- **AND** any retained unnamed recommendation or uncertainty remains grounded in the collected text
+
 ### Requirement: Creator claims remain attributed
 The system SHALL attribute statements from the video or supplied description to their evidence source, not present them as verified current business facts. It MUST NOT imply external verification of prices, opening hours, addresses, recommendations, or the supplied description's match to a live post.
 
@@ -91,7 +119,7 @@ The system SHALL attribute statements from the video or supplied description to 
 - **AND** it is not represented as verified live-post content or current business information
 
 ### Requirement: Structured result validation
-The system SHALL validate supported schema versions, evidence identifiers, citation types, and timestamp bounds before saving success. Version-2 contracts SHALL support timed video-evidence and untimed description references; valid version-1 data SHALL retain timed-only semantics without saved-file changes. Malformed or unsupported output MUST fail explicitly, not become an empty extraction.
+The system SHALL validate supported schema versions, attempt-visible evidence identifiers, citation types, and timestamp bounds before saving success. Version-2 contracts SHALL support timed video-evidence and untimed description references; valid version-1 data SHALL retain timed-only semantics without saved-file changes. Malformed or unsupported output MUST fail explicitly, not become an empty extraction.
 
 #### Scenario: Invalid evidence reference
 - **WHEN** the model returns an evidence identifier absent from the run bundle or a timestamp outside the video duration
@@ -111,6 +139,11 @@ The system SHALL validate supported schema versions, evidence identifiers, citat
 - **THEN** it retains its original meaning and remains usable without rewriting the saved input
 - **AND** unknown schema versions or untimed references disguised as version-1 data are rejected
 
+#### Scenario: Text-only result cites an excluded frame
+- **WHEN** a text-supported result references a frame retained in the original bundle but excluded from this attempt's evidence
+- **THEN** validation rejects that reference
+- **AND** the original bundle and earlier multimodal attempts remain unchanged
+
 ### Requirement: Readable Hebrew reply
 The normal reply SHALL be readable Hebrew text, not raw structured data. It MUST list recommendation names and concise evidence-supported descriptions, flag uncertainty, preserve available source spellings of names, and include the supplied source URL or local source identifier. It MUST show video timestamps for timed support and a Hebrew post-description source label for untimed support, without fabricating a video timestamp.
 
@@ -124,6 +157,11 @@ The normal reply SHALL be readable Hebrew text, not raw structured data. It MUST
 - **THEN** its Hebrew reply identifies the supplied post description as the supporting source
 - **AND** it does not display a fabricated video timestamp such as `00:00`
 
+#### Scenario: Reply has limited visual coverage
+- **WHEN** interpretation uses text-supported mode
+- **THEN** the Hebrew reply states that video visuals were not analysed and visual-only names or details may be missing
+- **AND** it does not imply that burned-in words were read as a subtitle file
+
 ### Requirement: Explicit empty extraction
 The system SHALL treat a valid result containing no positive recommendations as successful empty extraction and state that outcome in Hebrew.
 
@@ -132,15 +170,30 @@ The system SHALL treat a valid result containing no positive recommendations as 
 - **THEN** the user receives an explicit Hebrew no-recommendations message rather than a fabricated list
 - **AND** the empty result and its evidence bundle are retained
 
+#### Scenario: No recommendations in text-only evidence
+- **WHEN** a text-supported attempt yields a validated empty result
+- **THEN** the reply says no recommendations were found in the analysed text
+- **AND** it retains the visual-coverage notice rather than claiming the entire video has no recommendations
+
 ### Requirement: Re-interpretation from retained evidence
-The system SHALL support re-running interpretation from a retained evidence bundle, including any retained post description, without acquiring the original video, re-transcribing it, rereading the supplied description file, or fetching a source URL. A new attempt MUST preserve prior successful results and record the profile and model used.
+The system SHALL support re-running interpretation from a retained bundle without reacquiring media or subtitles, retranscribing, rereading supplied descriptions, or fetching source URLs. Each attempt MUST record its evidence mode, profile, and model and preserve prior successes. Selecting text-supported mode for an older multimodal bundle MUST NOT alter the bundle or silently claim its frames were analysed.
 
 #### Scenario: User revises instructions
 - **WHEN** a user re-interprets an existing bundle with another extraction profile
-- **THEN** the system uses its retained text and frames and saves a distinct validated result and reply
+- **THEN** the system uses retained evidence appropriate to the selected mode and saves a distinct validated result and reply
 - **AND** earlier successful outputs remain available
 
 #### Scenario: Reinterpretation uses a retained description
 - **WHEN** an existing bundle contains post-description evidence but its supplied description file is unavailable
 - **THEN** reinterpretation uses the retained description alongside the other retained evidence
 - **AND** no description-file read or URL acquisition is required
+
+#### Scenario: Older multimodal bundle is interpreted as text
+- **WHEN** a user explicitly chooses text-supported reinterpretation of a retained multimodal bundle
+- **THEN** the new attempt uses retained text without images or new acquisition and records that scope
+- **AND** all original frames, evidence identifiers, and prior results remain unchanged
+
+#### Scenario: Older bundle has no recorded evidence mode
+- **WHEN** an older multimodal bundle without mode metadata is reinterpreted without an explicit mode override
+- **THEN** the new attempt preserves the legacy multimodal scope and records it
+- **AND** the original bundle is not rewritten or silently treated as text-only

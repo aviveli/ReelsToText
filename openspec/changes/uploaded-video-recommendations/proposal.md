@@ -2,16 +2,18 @@
 
 ## Why
 
-Short travel videos scatter useful recommendations across speech, captions, and images, making them hard to turn into a trustworthy shortlist. Prove an evidence-backed extraction flow first, within a personal project's two-to-three-week delivery goal, before adding messaging and social-platform acquisition.
+Short travel videos scatter useful recommendations across speech, captions, descriptions, and images, making them hard to turn into a trustworthy shortlist. For the requested one-to-two-week first working version, prioritize a subtitle-first, text-supported flow with explicit visual-coverage limits rather than promising equivalent multimodal extraction.
 
 ## What Changes
 
 - Accept a local video file of at most three minutes through a local command-line entry point.
-- Collect timestamped English/Hebrew speech, available subtitle tracks, and sampled visual evidence, including silent sections.
+- Search for usable subtitle files before starting speech recognition: supplied files, supported embedded tracks, and supported downloadable tracks when the user explicitly requests source lookup. Record unsupported lookup separately from a confirmed absence; captions are never an eligibility requirement.
+- Use local English/Hebrew speech recognition when subtitles are absent or inadequate and as a supplement when their coverage is uncertain. Retain both sources when used, preserve their provenance and disagreements, and do not assume captions are inherently more accurate.
 - Accept an optional local UTF-8 post/reel description alongside the video, retain it as separate source-level evidence, and allow recommendations supported only by that description without inventing video timestamps.
-- Use configurable travel extraction instructions and a multimodal model to identify positive recommendations, distinguish negative/incidental mentions, and flag uncertainty.
+- **BREAKING (planned default):** make new MVP runs text-supported by default, using subtitles, speech when collected, and the description without requiring frame analysis. Disclose missing visual coverage; retain an explicit multimodal path and existing evidence/results rather than deleting the earlier work.
+- Use configurable travel extraction instructions to identify positive recommendations, distinguish negative/incidental mentions, and flag uncertainty. Preserve separate recommended items and explicit choices already present in text instead of collapsing products or dropping clear instructions.
 - Validate structured results and produce readable Hebrew descriptions, preserving evidenced source spellings of place names rather than inventing transliterations.
-- Retain recommendations, transcripts, subtitle evidence, selected frames, supplied post descriptions with their provenance, and source references in a local run bundle for inspection and re-interpretation.
+- Retain recommendations, collected transcripts/subtitles, supplied descriptions, source references, subtitle-lookup/routing outcomes, and the chosen evidence scope in a local run bundle. Keep selected frames when the multimodal path is used.
 - Delete application-owned video copies and extracted audio after a successful run; never delete the user's supplied source file.
 - Surface invalid input, processing failures, unsupported model output, and empty extraction explicitly.
 
@@ -21,8 +23,8 @@ This change is only the first local extraction slice. The overall vision include
 
 ### New Capabilities
 
-- `video-evidence`: Bounded local video intake, timestamped multimodal evidence collection, and safe evidence/media lifecycle.
-- `recommendation-extraction`: Evidence-grounded interpretation, validated results, and readable Hebrew recommendation output.
+- `video-evidence`: Bounded local intake, subtitle-first discovery, fallback/supplementary speech evidence, optional visual collection, and safe evidence/media lifecycle.
+- `recommendation-extraction`: Scope-aware text-supported or multimodal interpretation, validated results, and readable Hebrew output.
 
 ### Modified Capabilities
 
@@ -30,8 +32,8 @@ None. The project has no existing capability specifications.
 
 ## Impact
 
-The workspace is greenfield and currently contains OpenSpec scaffolding only. Implementation will introduce a local Python application, FFmpeg integration, local English/Hebrew speech recognition, a multimodal provider boundary, focused tests, and local usage instructions.
+The local Python/FFmpeg application, speech recognition, subtitle parsing, multimodal interpretation, and retained-bundle foundation already exist. This revision changes the planned default evidence scope and adds ordered subtitle discovery, explicit routing/provenance, text-grounding fixes, tests, and usage documentation. These revisions are planning only; current code still transcribes audio and includes retained frames.
 
-Copilot SDK is the first interpretation candidate because it can use an existing Copilot allowance; access, image support, structured output, and observed usage must be checked rather than assumed. Local transcription is evaluated first; switching to a separately billed API requires user approval. No autonomous orchestration, Telegram integration, downloader, trip database, cloud deployment, custom model training, business verification, or itinerary generation is included.
+Keep the evaluated Copilot SDK interpretation boundary and local speech engine. First verify whether a supported source can return genuine subtitle cues; current checks have not demonstrated downloadable Instagram captions. Lookup must be bounded and provider limitations visible, not hidden behind an empty result or a purported subtitle file generated by another speech service. No new billing provider, paid experiment, login/cookie workflow, custom caption scraper, OCR, automatic visual fallback, autonomous orchestration, Telegram integration, full-video downloader, trip database, or cloud deployment is authorized by this revision.
 
-A supplied description file is associated with the local video by the user. It does not authorize fetching the source URL, downloading from Instagram, or verifying that the supplied text matches the live post.
+A supplied description file is associated with the local video by the user. Existing source URLs remain provenance-only: network subtitle lookup requires a separate explicit request for the intended source, not a URL found in the description or an interpretation-model action. Supported subtitle lookup does not authorize full-video acquisition or verification of the supplied description against a live post.

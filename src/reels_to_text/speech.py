@@ -26,6 +26,7 @@ class TranscriptionSettings(Contract):
     language: Annotated[str, StringConstraints(pattern=r"^[a-z]{2,3}$")] | None = None
     cpu_threads: int = Field(default=4, ge=1, le=32)
     timeout_seconds: float = Field(default=1200.0, gt=0, allow_inf_nan=False)
+    evidence_matching: bool = False
 
 
 class SpeechWorkerRequest(Contract):

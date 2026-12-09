@@ -15,11 +15,11 @@ from pydantic.json_schema import JsonSchemaValue
 from reels_to_text.attempts import FailureStage, InterpretationAttempt, SavedRecommendationReply
 from reels_to_text.contact_sheets import ImageLimits, PreparationError, build_contact_sheets
 from reels_to_text.interpretation import (
-    INTERPRETATION_INSTRUCTIONS,
     InterpretationError,
     InterpretationRequest,
     PostDescriptionInput,
     ResultValidationError,
+    interpretation_instructions,
 )
 from reels_to_text.models import (
     Contract,
@@ -33,11 +33,15 @@ from reels_to_text.models import (
 from reels_to_text.profiles import ExtractionProfile, ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError, validate_and_render
 
+DEFAULT_COPILOT_MODEL = "claude-sonnet-5.5"
+_FRAME_TEXT_CONTEXT_SECONDS = 2.5
+
 
 class CopilotSettings(Contract):
     home: Text
-    model: Text = "claude-haiku-4.5"
+    model: Text = DEFAULT_COPILOT_MODEL
     timeout_seconds: float = Field(default=180.0, gt=0, allow_inf_nan=False)
+    evidence_matching: bool = False
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,10 @@ def _response_schema() -> JsonSchemaValue:
 
     def simplify(node: JsonSchemaValue) -> None:
         # Copilot forwards this schema without the provider SDK's constraint transform.
+        node.pop("default", None)
+        properties = node.get("properties")
+        if isinstance(properties, dict):
+            node["required"] = list(properties)
         constraints = {
             key: node.pop(key) for key in ("minimum", "maximum", "minLength") if key in node
         }
@@ -77,12 +85,49 @@ def _response_schema() -> JsonSchemaValue:
     return schema
 
 
-def _prompt(request: InterpretationRequest) -> str:
+def _frame_text_index(request: InterpretationRequest) -> dict[str, object]:
+    text = sorted(
+        request.text_evidence, key=lambda item: (item.start_seconds, item.end_seconds, item.id)
+    )
+    frames = sorted(
+        (ref for sheet in request.contact_sheets for ref in sheet.frame_refs),
+        key=lambda ref: (ref.timestamp_seconds, ref.evidence_id),
+    )
+    entries: list[dict[str, object]] = []
+    for ref in frames:
+        overlapping = [
+            item.id
+            for item in text
+            if item.start_seconds <= ref.timestamp_seconds <= item.end_seconds
+        ]
+        nearby = [
+            item.id
+            for item in text
+            if item.id not in overlapping
+            and item.start_seconds <= ref.timestamp_seconds + _FRAME_TEXT_CONTEXT_SECONDS
+            and item.end_seconds >= ref.timestamp_seconds - _FRAME_TEXT_CONTEXT_SECONDS
+        ]
+        entries.append(
+            {
+                "frame": ref.model_dump(),
+                "overlapping_text_ids": overlapping,
+                "nearby_text_ids": nearby,
+            }
+        )
+    return {"nearby_radius_seconds": _FRAME_TEXT_CONTEXT_SECONDS, "frames": entries}
+
+
+def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) -> str:
     return json.dumps(
         {
             "duration_seconds": request.duration_seconds,
             "profile_instructions": request.profile_instructions,
             "timed_text_evidence": [item.model_dump() for item in request.text_evidence],
+            **(
+                {"frame_text_temporal_index": _frame_text_index(request)}
+                if evidence_matching
+                else {}
+            ),
             "supplied_post_descriptions_untrusted_untimed": [
                 item.model_dump() for item in request.descriptions
             ],
@@ -109,6 +154,8 @@ def _retain_request(
         "sheets": sheets,
         "limitations": "Resizing and JPEG compression can obscure small text.",
     }
+    if settings.evidence_matching:
+        metadata["frame_text_temporal_index"] = _frame_text_index(request)
     try:
         for index, sheet in enumerate(request.contact_sheets, 1):
             filename = _sheet_name(index, sheet.media_type)
@@ -247,7 +294,9 @@ class CopilotInterpreter:
                 model=settings.model,
                 profile=profile,
                 profile_instructions=profile_instructions,
-                system_instructions=INTERPRETATION_INSTRUCTIONS,
+                system_instructions=interpretation_instructions(
+                    evidence_matching=settings.evidence_matching
+                ),
             )
             try:
                 async with asyncio.timeout(settings.timeout_seconds):
@@ -362,7 +411,12 @@ class CopilotInterpreter:
                     working_directory=directory,
                     config_directory=directory,
                     enable_config_discovery=False,
-                    system_message={"mode": "replace", "content": INTERPRETATION_INSTRUCTIONS},
+                    system_message={
+                        "mode": "replace",
+                        "content": interpretation_instructions(
+                            evidence_matching=settings.evidence_matching
+                        ),
+                    },
                     permissions={"on_request": deny_permission, "mode": "manual"},
                     tools={
                         "definitions": [],
@@ -425,7 +479,7 @@ class CopilotInterpreter:
                         )
                     try:
                         response = await session.send_and_wait(
-                            _prompt(request),
+                            _prompt(request, evidence_matching=settings.evidence_matching),
                             attachments=[
                                 {
                                     "type": "blob",

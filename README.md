@@ -27,6 +27,51 @@ model using the commands under **Local multilingual speech**. Enable FFmpeg
 using **Project-local FFmpeg** (or install FFmpeg/ffprobe on PATH). All examples
 run from the repository root; replace `C:\videos\...` with your own supplied files.
 
+### Downloading public reels for acceptance tests
+
+This optional test-preparation helper is separate from the application's
+local-file pipeline. It makes network requests to download public Instagram
+reels/posts; it does not interpret them, call a model, or fetch links from their
+descriptions. It does not import browser cookies or attempt login. Downloads
+can be blocked; provide the video manually if that happens.
+
+Install the optional downloader in the project environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e '.[download]'
+```
+
+Save a UTF-8 text file containing one HTTPS Instagram reel/post URL per line
+(blank lines and lines beginning with `#` are allowed). Keep this private file
+outside Git, for example at `C:\ReelsAcceptance\urls.txt`, then run:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\download_reels.py 'C:\ReelsAcceptance\urls.txt'
+```
+
+The default output is Git-ignored `.tools\evaluation\downloads`. Override it
+with `--output 'C:\ReelsAcceptance\downloaded'` if desired. Each URL gets a stable
+hashed subdirectory containing `video.<extension>`, an available
+`video.description` in UTF-8, `source-url.txt`, and a `download.json` completion
+record with file hashes. Tracking parameters are removed and duplicate URLs
+are downloaded once. Missing descriptions are reported as `unavailable`;
+the video remains usable without `--description-file`.
+
+Rerunning skips completed downloads only after verifying their retained files.
+Failures leave no completion record and can be retried by running the same command.
+Other URLs continue after a failure, but the batch exits nonzero. The default
+per-reel timeout is 240 seconds (`--timeout` overrides it). Changed or missing files
+in a completed download cause an explicit error rather than an overwrite; choose
+a fresh output directory to download a replacement. Nothing is automatically
+deleted. Downloaded videos still have to pass the application's 180-second
+processing limit. The helper does not collect separate subtitle tracks.
+
+Use the printed video path with `extract`, its description path with
+`--description-file` when available, and the URL with `--source-url`.
+Downloaded files, descriptions, and URL lists are private retained content:
+do not commit them. Choosing an output outside `.tools` does not automatically
+Git-ignore it. Downloading itself incurs no model usage; subsequent extraction does.
+
 ### Copilot authentication
 
 Interpretation requires Copilot access and an installed Copilot CLI. Sign in
@@ -72,7 +117,7 @@ run, then interprets the committed bundle. Optional `--description-file`,
 `--subtitles`, and `--source-url`, plus frame/media/speech settings, match
 `collect-evidence`. `--model` is the **local speech-model directory**, required
 for extraction; `--copilot-model` is the **remote vision model**, defaulting to
-`claude-haiku-4.5` for both commands. `--interpretation-timeout` changes the
+`claude-sonnet-5.5` for both commands. `--interpretation-timeout` changes the
 finite positive 180-second interpretation deadline.
 
 Both commands accept `--profile travel` (default), `--profile restaurants`, or
@@ -203,7 +248,9 @@ Its request carries only timed text evidence, separately labeled descriptions
 duration, and profile instructions, not source-file identity or credentials.
 Descriptions may be omitted. `validate_result` parses raw model JSON and checks
 citation identifiers, timed/untimed citation types, and timestamp bounds against
-the bundle, for both recommendations and optional details. A valid empty list is
+the cited source, for both recommendations and optional details. Speech/subtitle
+citations must fall inside that segment; frame citations must match its timestamp
+within ten microseconds for numeric rounding. A valid empty list is
 accepted; malformed output raises an explicit validation error. Structural
 validation cannot prove that a cited image/text supports a claim or that a
 description is good Hebrew.
@@ -218,8 +265,10 @@ Install the `copilot` extra from the development setup above; it includes Pillow
 for image preparation. `CopilotInterpreter` in
 `src\reels_to_text\copilot_adapter.py` implements the `Interpreter` interface.
 `CopilotSettings` selects an existing authenticated Copilot home, the model
-(default `claude-haiku-4.5`), and a finite positive `timeout_seconds` (default 180).
+(default `claude-sonnet-5.5`), and a finite positive `timeout_seconds` (default 180).
 The adapter never signs in automatically or falls back to another provider.
+`evidence_matching=True` opts into the experimental matching path described below;
+it is disabled by default.
 
 **Remote disclosure:** calling the adapter sends the selected text and derived
 frame images, including any supplied description, to Copilot and consumes provider
@@ -252,6 +301,10 @@ string-length constraints expressed in descriptions rather than schema keywords.
 This avoids the selected provider rejecting Pydantic's `minimum`, `maximum`,
 or `minLength`. The complete local Pydantic contract still enforces those
 constraints after the response; invalid values never become saved success.
+For strict structured-output providers, every object property is required and
+schema defaults are omitted. Optional lists can be empty, nullable names remain
+nullable, and untimed citations still have no timestamp property. Local defaults
+and supported saved-result formats are unchanged.
 
 Image-count, byte, and MIME limits are read from the selected model, never assumed
 from the checkpoint below. Up to 40 frames are packed into labeled JPEG contact
@@ -533,6 +586,15 @@ silence) and audio preceding the video (trimmed pre-video audio). The original
 is untouched. Voice-activity detection reduces non-speech input but can miss
 quiet speech; recognition is not guaranteed accurate, especially for names.
 Segments retain original-language text and video-relative start/end times.
+Word alignment refines segment boundaries before validation; it can also change
+decoding and wording. Out-of-range timestamps still fail explicitly: they are
+never clipped to the video's duration.
+By default the recognizer's original segments are retained. The experimental
+`--evidence-matching` option instead groups aligned words into passages targeting
+four seconds, also splitting at sentence endings and pauses of at least 0.6 seconds.
+It preserves recognized words and actual word boundaries, never interpolating
+times or splitting a word to meet the target. Missing/inconsistent alignment is
+an explicit transcription failure in this mode.
 
 The stage distinguishes `no_audio`, `no_speech` (nothing recognized), and
 `transcribed`. No audio creates no workspace and never loads a model; empty
@@ -847,3 +909,132 @@ The response wait defaults to 180 seconds; the full experiment is also bounded.
 available vision model. The script's diagnostic JSON escapes Hebrew for Windows
 consoles that cannot print Unicode; this is not the application's normal reply
 format. All generated media is temporary and is deleted when the check exits.
+
+## Acceptance evaluation (2026-12-04, incomplete)
+
+**Tasks 5.1 and 5.2 remain pending.** Twelve real reels now have structurally
+valid candidate replies, but manual review with the default Sonnet still finds
+incorrect associations between a restaurant and another scene's details, ambiguous transcribed names,
+and inconsistent handling of conflicting identities. Review replies before use;
+successful schema/citation validation does not establish semantic accuracy.
+
+The unchanged Haiku 4.5 baseline ran all twelve full extractions: eleven exited
+successfully and one failed because ASR ended beyond the video. Total processing
+was 926.13 seconds, median 75.30 seconds, including the failed attempt but excluding
+acquisition. Successful exits included semantic mistakes, not eleven quality passes.
+
+A model-only comparison reused three problematic retained bundles without changing
+profile, instructions, or contact-sheet bytes:
+
+| Model, three interpretations each | Observed reinterpretation time | Reported input/output tokens, summed | SDK `cost`, summed |
+| --- | --- | --- | --- |
+| Haiku 5.5 | 18.80-27.79 seconds | 36,727 / 8,488 | 3.0 |
+| Sonnet 5.5 | 14.09-23.38 seconds | 36,727 / 3,924 | 3.0 |
+
+Sonnet gave clearer Hebrew and recovered more useful details in those cases; it
+became the default with user approval. These are single trials on a shared machine,
+not latency guarantees. Reinterpretation excludes collection/ASR. Token counts are
+provider-reported; reasoning tokens are already part of output, not an extra total.
+`cost` units and their currency conversion are unverified.
+
+Word alignment fixed the failed English reel without clipping timestamps; full
+English and Hebrew rechecks succeeded. Prompt refinements recovered a complete
+twelve-name description list and separated seven activities, but did not eliminate
+the semantic issues above. Two further Sonnet trials requested medium reasoning
+with unchanged evidence and instructions; neither resolved those issues. Both
+reported zero reasoning tokens, so active provider deliberation was not established.
+No production reasoning override was enabled.
+
+GPT-6.1 Sol was then limited to those two difficult cases. It recovered all twelve
+restaurant names without the observed wrong cross-scene assignments, but omitted
+several useful details. It also preserved the disputed cafe as one entry with
+both names, prices, sources, and uncertainty. These single trials took 37.78 and
+15.77 seconds, reporting 12,722 input/2,374 output tokens and SDK `cost` 2.0 total
+(units unverified). Model-native image packing differed, so this was not an
+identical-image model comparison. An earlier schema-rejected request reported no
+usage events; its failure was retained and strict-schema compatibility fixed
+before these trials. Sonnet remains the default; no automatic escalation was added.
+
+### Experimental evidence matching (off by default)
+
+`--evidence-matching` is available on `extract`, `collect-evidence`, `transcribe`,
+and `reinterpret`. On collection it creates shorter word-aligned speech passages.
+On interpretation it adds a chronological frame/text index, distinguishing text
+overlapping each frame from nearby text within 2.5 seconds, and stricter grounding
+instructions for descriptions as well as details. The index is retained in
+`contact-sheets.json`. Proximity is a navigation aid, **not an identity or scene
+boundary guarantee**. Supplied descriptions remain untimed; all evidence remains
+available in one interpretation request.
+
+Reinterpreting an old bundle cannot recover word timings that it never retained.
+Collect a new bundle from the original video with the flag to obtain short passages;
+old bundles and results are not rewritten. In the library, opt in through
+`TranscriptionSettings(evidence_matching=True, ...)` for collection and
+`CopilotSettings(evidence_matching=True, ...)` for interpretation.
+
+One restaurant-reel recollection replaced six segments with 26 passages, with the
+longest reduced from 27.24 to 3.98 seconds, using identical sampled-frame bytes
+and description. Alignment also changed some ASR wording, so this is not a
+segmentation-only quality comparison. The first Sonnet trial still misplaced
+claims and retained only nine of twelve names. One approved instruction follow-up
+recovered all twelve and stopped treating the later delivery scene as evidence
+for the earlier pizzeria. Unclear seating counts and incomplete claim-level
+citations remain. The follow-up took 29.44 seconds for reinterpretation, reporting
+19,860 input/3,327 output tokens and SDK `cost` 1.0 (units unverified).
+Subsequent dataset and prompt screens did not establish a general accuracy fix.
+This path remains opt-in. A narrower identity-only prompt edit is prepared, but
+its cafe/taxi model screen was paused; the comparison below instead uses a frozen
+earlier experimental prompt in both arms.
+
+### Text-supported MVP investigation (2026-12-08)
+
+Eight fresh Sonnet interpretations compared four retained bundles with and without
+frames, holding the prompt, profile and nonvisual evidence constant. Text-only
+retained all twelve restaurant names from the description but no optional details.
+It collapsed separate grocery products into one store entry, omitted a taxi
+preference already present in speech, and reduced the visual-led mall reel to a
+generic unnamed shopping tip. The frame arm also retained semantic errors.
+Text-only was **not accepted as equivalent quality**.
+
+| Four interpretations per arm | Reported input/output tokens, summed | Median reinterpretation wall time | SDK `cost`, summed |
+| --- | --- | --- | --- |
+| Text plus frames | 62,809 / 8,998 | 30.84 seconds | 4.0 |
+| Text only | 32,975 / 6,504 | 23.64 seconds | 4.0 |
+
+The input-token reduction was 47.5%; omitted information means this is not an
+equivalent-quality speedup. Timings exclude acquisition/ASR, cache counters differ,
+and text-only output includes 1,243 reported reasoning tokens, not an extra token
+total. SDK `cost` units/currency remain unverified; no currency savings were proven.
+One pair per case cannot establish reliability.
+
+The proposed smaller MVP would use usable subtitles opportunistically, with local
+speech-to-text fallback and the post description. **Subtitles would never be an
+eligibility requirement.** All twelve saved downloads lacked embedded/supplied
+subtitle tracks; two fresh Instagram metadata checks exposed no subtitle text,
+and [SoClip's documented response](https://soclip.dev/docs) exposes no subtitle
+field. This does not prove that Instagram-native captions never exist. No new
+paid download resolutions were used for that check.
+
+**No production text-only mode or subtitle-preferred routing was added.** The app
+still transcribes audio and includes retained frames; accepting reduced visual
+coverage requires a scope decision, not silently completing existing acceptance.
+The eight-request screen used no retries and preserved all 1,363 protected prior
+files. Its private review, provenance and paired replies are under ignored
+`.tools\evaluation\acceptance-20261204\text-vs-frames-20261208`.
+
+### Remaining acceptance limitations
+
+All five sheets at the forty-frame cap were inspected: principal English names,
+Hebrew captions, and frame/time labels were readable; fine receipt/menu print was
+not reliable. In another reel, a complete recommendation visible at 17.5 seconds
+was absent from both neighboring five-second samples and the supplied description.
+That retained bundle supports four of five activities, not all five. Sampling
+defaults are unchanged; adaptive sampling remains a separate design decision.
+
+Private trials, stage times, settings/code hashes, raw replies, usage, and the
+remaining findings are under ignored `.tools\evaluation\acceptance-20261204`.
+`review-summary.json` records the incomplete status; `candidate-replies.txt` is a
+combined, explicitly experimental review copy. Original video/description hashes
+and earlier baseline outputs were preserved. An earlier full suite passed 437 tests
+with no skips; lint/format checks and a retained-description reinterpretation smoke
+check passed. These checks do not close the outstanding semantic acceptance work.
