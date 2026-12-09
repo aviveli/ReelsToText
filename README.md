@@ -27,6 +27,114 @@ model using the commands under **Local multilingual speech**. Enable FFmpeg
 using **Project-local FFmpeg** (or install FFmpeg/ffprobe on PATH). All examples
 run from the repository root; replace `C:\videos\...` with your own supplied files.
 
+### Experimental agent foundation (Python API)
+
+The opt-in agent foundation is separate from the existing deterministic CLI.
+It currently provides strict tool contracts, an isolated Copilot controller-session
+factory, and a host dispatcher tested with fake async handlers. **Real media
+handlers, persisted agent traces, the `agent-extract` command, and the 12-reel
+comparison are not connected yet.** Existing commands remain unchanged.
+
+The six tool definitions in `reels_to_text.agent_tools.TOOL_DEFINITIONS` expose
+JSON schemas and typed outcomes:
+
+| Tool | Authorized input | Outcome |
+| --- | --- | --- |
+| `extract_subtitles` | Host-issued video ID | Supplied/embedded discovery status and timed evidence page |
+| `speech_to_text` | Host-issued video ID | Local recognition status and timed speech page |
+| `read_description` | Host-issued description ID, including an omitted-input ID | Collected untimed description page or absence |
+| `sample_frames` | Host-issued video ID; multimodal scope only | Timestamped frame handles, not OCR |
+| `read_evidence` | Host-issued evidence-set ID, page, and bounded page size | Evidence page with an explicit continuation |
+| `interpret_evidence` | Host-issued run ID | Handle to the validated, durably saved result |
+
+`RunResources.issue(...)` creates opaque IDs; the trusted host must first validate
+the actual inputs and bind their availability. IDs from another run, paths, URLs,
+extra arguments, and invalid limits are rejected before handlers execute.
+`BoundToolCatalog.issue_evidence_set()` is for trusted handlers, never a model tool.
+Pages contain evidence, not filesystem paths. Collection handlers must return the
+appropriate typed outcome; the interpretation handler must return a real
+`SavedRecommendationReply` whose committed files match under this run's `attempts`
+directory. A model-provided handle or natural-language answer cannot finalize a run.
+
+`AgentDispatcher` enforces subtitle discovery before speech, required supplementary
+speech when audio exists, retention of supplied inputs, text-scope frame denial,
+finalization prerequisites, and rejection of evidence changes after interpretation.
+Handlers must be async and cancellation-safe; subprocess termination will be wired
+with the real media handlers. Handler failures stop the run, while argument/scope
+rejections return bounded reasons and any required tools.
+
+The following complete Python example runs **offline**, uses only fake handlers,
+and deliberately does not produce an extraction result:
+
+```python
+import asyncio
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+from reels_to_text.agent import AgentDispatcher, AgentError, AgentSettings
+from reels_to_text.agent_tools import TOOL_DEFINITIONS, RunResources, SubtitlesOutcome
+
+
+async def unused_handler(arguments):
+    raise AgentError("This offline example has no real media handlers.")
+
+
+async def fake_subtitles(arguments):
+    return SubtitlesOutcome(operation_id=f"operation_{uuid4().hex}", status="absent")
+
+
+async def main():
+    resources = RunResources.issue(has_audio=True, description_supplied=False)
+    handlers = {tool.name: unused_handler for tool in TOOL_DEFINITIONS}
+    handlers["extract_subtitles"] = fake_subtitles
+    settings = AgentSettings(home="unused-offline", evidence_mode="text-supported")
+    with tempfile.TemporaryDirectory() as directory:
+        host = AgentDispatcher(settings, resources, handlers, run_directory=Path(directory))
+        video = {"video_id": resources.video_id}
+        early = await host.dispatch("speech_to_text", video)
+        assert early.required_tools == ["extract_subtitles"]
+        await host.dispatch("extract_subtitles", video)
+        denied = await host.dispatch("sample_frames", video)
+        assert denied.reason == "scope"
+        assert host.invocation_count == 3
+        print("Offline dispatch complete; no media or model calls.")
+
+
+asyncio.run(main())
+```
+
+Default host limits are 12 attempted tool invocations (including rejected requests,
+evidence pages, and repeated requests), one interpretation submission, 1,800 seconds
+per run, 120 seconds per ordinary tool operation, 1,200 seconds for recognition,
+and 180 seconds for interpretation. Each operation is also bounded by remaining
+run time. Tool replies are limited to 64 KiB of serialized UTF-8; oversized replies
+fail explicitly and must be paginated by the handler. Evidence caching and full
+pagination/storage adapters belong to the subsequent implementation tasks.
+
+`controller_session(settings, host.dispatch)` is a **remote-capable** async context
+manager: it verifies existing authentication and the effective six-tool registry
+before yielding, but does not itself send evidence. `run_controller(host)` submits
+one controller SDK request with the authorized resource summary, ignores free-form
+controller answers, and returns only `host.finish()`'s saved reply. Production
+callers must provide preflighted inputs, real handlers, and remote-data disclosure;
+this foundation API is not yet a ready-to-use extraction pipeline.
+
+Only the six application callbacks bypass interactive permission prompts; host
+validation still applies to every dispatch. Built-in/MCP tools, inherited context,
+agents, skills, plugins, schedules, and cross-session memory remain disabled.
+Unexpected runtime tools, schemas, or inherited context fail closed. The separate
+existing interpreter still has no tools or permissions. SDK 2.0.3 registration
+and isolation are checked with mocks; live runtime compatibility is not claimed.
+
+Controller and interpreter **top-level SDK requests are not inference rounds,
+tokens, or billing units**. One controller request can trigger multiple internal
+model rounds. The foundation enforces tool/time limits, not an exact monetary cap.
+No live evaluation, automatic SDK upgrade, new provider, or acquisition is implied.
+In-memory `host.trace` holds bounded dispatch diagnostics without raw rejected
+arguments, provider payloads, or private reasoning; persistence and usage
+telemetry are later tasks.
+
 ### Downloading public reels for acceptance tests
 
 This optional test-preparation helper is separate from the application's
