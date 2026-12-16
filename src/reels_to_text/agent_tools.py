@@ -7,7 +7,7 @@ from uuid import uuid4
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 from pydantic.json_schema import JsonSchemaValue
 
-from reels_to_text.models import Contract, Text, TextEvidence, Timestamp
+from reels_to_text.models import Contract, DescriptionText, Text, TextEvidence, Timestamp
 
 RunId = Annotated[str, StringConstraints(pattern=r"^run_[0-9a-f]{32}$")]
 VideoId = Annotated[str, StringConstraints(pattern=r"^video_[0-9a-f]{32}$")]
@@ -77,7 +77,7 @@ ToolArguments = VideoArguments | DescriptionArguments | EvidenceArguments | Inte
 class DescriptionItem(Contract):
     id: Text
     kind: Literal["post_description"] = "post_description"
-    text: Text
+    text: DescriptionText
 
 
 class FrameItem(Contract):
@@ -86,12 +86,41 @@ class FrameItem(Contract):
     timestamp_seconds: Timestamp
 
 
-PageItem = Annotated[TextEvidence | DescriptionItem | FrameItem, Field(discriminator="kind")]
+class TextFragment(Contract):
+    kind: Literal["text_fragment"] = "text_fragment"
+    id: Text
+    evidence_kind: Literal["speech", "embedded_subtitle", "supplied_subtitle", "post_description"]
+    text: str = Field(min_length=1)
+    character_offset: int = Field(ge=0)
+    total_characters: int = Field(ge=1)
+    start_seconds: Timestamp | None = None
+    end_seconds: Timestamp | None = None
+
+    @model_validator(mode="after")
+    def check_fragment(self) -> Self:
+        if self.character_offset + len(self.text) > self.total_characters:
+            raise ValueError("Text fragment exceeds its original evidence.")
+        if self.evidence_kind == "post_description":
+            if self.start_seconds is not None or self.end_seconds is not None:
+                raise ValueError("Description fragments must remain untimed.")
+        elif (
+            self.start_seconds is None
+            or self.end_seconds is None
+            or self.end_seconds < self.start_seconds
+        ):
+            raise ValueError("Timed fragments must preserve their original interval.")
+        return self
+
+
+PageItem = Annotated[
+    TextEvidence | DescriptionItem | FrameItem | TextFragment, Field(discriminator="kind")
+]
 
 
 class EvidencePage(Contract):
     evidence_set_id: EvidenceSetId
     page: int = Field(ge=0, le=10_000)
+    page_size: int = Field(default=20, ge=1, le=100)
     items: list[PageItem] = Field(default_factory=list, max_length=100)
     next_page: int | None = Field(default=None, ge=1, le=10_000)
 
@@ -104,6 +133,7 @@ class EvidencePage(Contract):
 
 class Outcome(Contract):
     operation_id: OperationId
+    cache_hit: bool = False
     limitations: list[Text] = Field(default_factory=list, max_length=20)
 
 

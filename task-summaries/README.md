@@ -22,4 +22,5 @@ Use `<change-name>\task<N>.md` for each change so task numbering does not
 overwrite summaries from another change. Update an existing summary when its
 group gains completed subtasks; do not silently rewrite historical results.
 
-For the agent change, start with `add-tool-driven-agent\task1.md`.
+For the agent change, start with `add-tool-driven-agent\task1.md`, followed by
+`add-tool-driven-agent\task2.md` for shared evidence operations and retained run state.

@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -189,6 +189,24 @@ def test_free_form_completion_cannot_replace_saved_reply(make_dispatcher):
     assert dispatcher.state == "failed"
 
 
+def test_checkpoint_error_after_committed_success_is_separate(make_dispatcher):
+    dispatcher, _ = make_dispatcher()
+    resources = dispatcher.catalog.resources
+
+    async def exercise():
+        await gather_required(dispatcher)
+        await dispatcher.dispatch("interpret_evidence", {"run_id": resources.run_id})
+        dispatcher._checkpoint = Mock(side_effect=OSError("private storage diagnostic"))
+        dispatcher.checkpoint()
+        assert dispatcher.finish().reply_he
+
+    asyncio.run(exercise())
+    assert dispatcher.state == "succeeded"
+    assert dispatcher.operational_errors == [
+        "Cannot persist agent checkpoint after saved interpretation."
+    ]
+
+
 @pytest.mark.parametrize("kind", ["handle_only", "uncommitted", "foreign", "tampered"])
 def test_interpretation_requires_matching_durable_run_outputs(make_dispatcher, tmp_path, kind):
     async def interpret(_):
@@ -269,6 +287,104 @@ def test_stage_deadline_cancels_active_async_handler(make_dispatcher):
         )
     assert cancelled == [True]
     assert dispatcher.state == "failed"
+
+
+@pytest.mark.parametrize("expire", ["queued", "binding"])
+def test_deadline_is_rechecked_after_waiting_or_host_binding_validation(make_dispatcher, expire):
+    clock = Mock(return_value=0.0)
+    dispatcher, handlers = make_dispatcher(clock=clock)
+
+    async def exercise():
+        if expire == "queued":
+            async with dispatcher._lock:
+                pending = asyncio.create_task(
+                    dispatcher.dispatch(
+                        "extract_subtitles", {"video_id": dispatcher.catalog.resources.video_id}
+                    )
+                )
+                await asyncio.sleep(0)
+                clock.return_value = 2000.0
+        else:
+            dispatcher._validate_binding = lambda: setattr(clock, "return_value", 2000.0)
+            pending = asyncio.create_task(
+                dispatcher.dispatch(
+                    "extract_subtitles", {"video_id": dispatcher.catalog.resources.video_id}
+                )
+            )
+        with pytest.raises(AgentError, match="deadline"):
+            await pending
+
+    asyncio.run(exercise())
+    handlers["extract_subtitles"].assert_not_awaited()
+
+
+def test_controller_does_not_submit_after_session_setup_exhausts_run_deadline(
+    make_dispatcher, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    clock = Mock(return_value=0.0)
+    dispatcher, _ = make_dispatcher(clock=clock)
+    session = AsyncMock()
+
+    @asynccontextmanager
+    async def start(*_):
+        clock.return_value = 2000.0
+        yield session
+
+    monkeypatch.setattr("reels_to_text.agent.controller_session", start)
+    with pytest.raises(AgentError, match="did not complete"):
+        asyncio.run(run_controller(dispatcher))
+    session.send_and_wait.assert_not_awaited()
+
+
+def test_active_local_handler_finishes_teardown_before_controller_session_closes(
+    make_dispatcher, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    async def exercise():
+        entered, stopped = asyncio.Event(), asyncio.Event()
+        tasks = []
+
+        async def local(_):
+            entered.set()
+            try:
+                await asyncio.sleep(10)
+            finally:
+                await asyncio.sleep(0.01)
+                stopped.set()
+
+        dispatcher, _ = make_dispatcher(overrides={"extract_subtitles": local})
+
+        @asynccontextmanager
+        async def start(settings, dispatch):
+            session = AsyncMock()
+
+            async def send(*_, **__):
+                tasks.append(
+                    asyncio.create_task(
+                        dispatch(
+                            "extract_subtitles", {"video_id": dispatcher.catalog.resources.video_id}
+                        )
+                    )
+                )
+                await entered.wait()
+                raise RuntimeError("Simulated controller transport failure")
+
+            session.send_and_wait.side_effect = send
+            try:
+                yield session
+            finally:
+                assert stopped.is_set()
+
+        monkeypatch.setattr("reels_to_text.agent.controller_session", start)
+        with pytest.raises(AgentError, match="did not complete"):
+            await run_controller(dispatcher)
+        with pytest.raises(AgentError, match="stopped"):
+            await tasks[0]
+
+    asyncio.run(exercise())
 
 
 def test_selected_stage_failure_is_terminal_and_diagnostics_are_safe(make_dispatcher):
@@ -451,6 +567,36 @@ def test_changed_saved_reply_is_not_returned_on_finish(make_dispatcher):
         (saved.attempt_directory / "reply.txt").unlink()
         with pytest.raises(AgentError, match="matching durable"):
             dispatcher.finish()
+
+    asyncio.run(exercise())
+
+
+def test_cancellation_racing_with_durable_commit_adopts_the_saved_reply(make_dispatcher):
+    async def exercise():
+        dispatcher, _ = make_dispatcher(
+            resources={"has_audio": False, "description_supplied": False}
+        )
+        await dispatcher.dispatch(
+            "extract_subtitles", {"video_id": dispatcher.catalog.resources.video_id}
+        )
+
+        async def commit(_):
+            saved = save_reply(dispatcher.run_directory)
+            pending.cancel()
+            return saved
+
+        dispatcher._handlers["interpret_evidence"] = commit
+        pending = asyncio.create_task(
+            dispatcher.dispatch(
+                "interpret_evidence", {"run_id": dispatcher.catalog.resources.run_id}
+            )
+        )
+        outcome = await pending
+        assert outcome.status == "succeeded"
+        assert dispatcher.state == "succeeded"
+        assert dispatcher.finish().reply_he
+        assert dispatcher.interpretation_calls == 1
+        assert dispatcher.finish().operational_errors == ["Run stopped after saved interpretation."]
 
     asyncio.run(exercise())
 

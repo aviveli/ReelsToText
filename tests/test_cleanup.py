@@ -15,7 +15,7 @@ from reels_to_text.bundles import (
     load_manifest,
     save_bundle,
 )
-from reels_to_text.cleanup import cleanup_media
+from reels_to_text.cleanup import cleanup_media, cleanup_owned_media
 from reels_to_text.cli import main
 from reels_to_text.descriptions import collect_description
 from reels_to_text.frames import FrameSamplingSettings
@@ -328,4 +328,56 @@ def test_legacy_audio_metadata_is_sufficient_and_bare_bundles_have_no_targets(wo
     assert not (run / "temporary-media" / "audio.wav").exists()
     assert (run / "temporary-media" / "video.mp4").exists()
     assert cleanup_media(run, RunManifest(bundle=manifest.bundle)) == []
+    assert all(path.read_bytes() == raw for path, raw in protected.items())
+
+
+def test_explicit_agent_protected_inputs_are_preserved_without_deterministic_metadata(workspace):
+    from reels_to_text.models import SourceIdentity
+
+    run, protected = workspace
+    audio = run / "temporary-media" / "audio.wav"
+    staged = run / "temporary-media" / "zakira-input" / "source.mkv"
+    staged.parent.mkdir()
+    staged.write_bytes(b"owned staged copy")
+    errors = cleanup_owned_media(
+        run,
+        RunManifest(bundle=load_manifest(run).bundle),
+        ["temporary-media/audio.wav", "temporary-media/zakira-input/source.mkv"],
+        protected_inputs=[SourceIdentity(path=str(audio), sha256="d" * 64)],
+    )
+    assert len(errors) == 1
+    assert audio.exists()
+    assert not staged.exists()
+    assert all(path.read_bytes() == raw for path, raw in protected.items())
+
+
+@pytest.mark.parametrize("linked", ["temporary-media", "zakira-input", "source.mkv"])
+def test_nested_agent_staged_media_refuses_every_linked_path_component(
+    workspace, monkeypatch, linked
+):
+    run, protected = workspace
+    staged = run / "temporary-media" / "zakira-input" / "source.mkv"
+    staged.parent.mkdir()
+    staged.write_bytes(b"retained linked target")
+    target = next(
+        item for item in (staged.parent.parent, staged.parent, staged) if item.name == linked
+    )
+    lstat = Path.lstat
+
+    def linked_info(path, *args, **kwargs):
+        if path == target:
+            return SimpleNamespace(
+                st_mode=stat.S_IFREG if path == staged else stat.S_IFDIR,
+                st_file_attributes=getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400),
+            )
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", linked_info)
+    errors = cleanup_owned_media(
+        run,
+        RunManifest(bundle=load_manifest(run).bundle),
+        ["temporary-media/zakira-input/source.mkv"],
+    )
+    assert errors
+    assert staged.read_bytes() == b"retained linked target"
     assert all(path.read_bytes() == raw for path, raw in protected.items())
