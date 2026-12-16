@@ -27,13 +27,111 @@ model using the commands under **Local multilingual speech**. Enable FFmpeg
 using **Project-local FFmpeg** (or install FFmpeg/ffprobe on PATH). All examples
 run from the repository root; replace `C:\videos\...` with your own supplied files.
 
+### Experimental agent CLI (PowerShell)
+
+`agent-extract` is an explicit opt-in; existing commands and defaults are unchanged.
+Complete the development, local multilingual speech, and project-local FFmpeg setup
+below first, and provide an already authenticated Copilot home. Install the separate
+Zakira/FFmpeg pair under **Agent-only Zakira framing** only for multimodal runs.
+No browser login, token collection, dependency installation, or download happens
+automatically. Inputs must be authorized local videos of at most 180 seconds.
+
+These are **three alternative, remote-capable extractions**, not setup checks.
+Run only the example you intend to authorize. Replace the video/model/home paths
+and `YOUR-COPILOT-MODEL` with your own downloaded multilingual model, authenticated
+home, and available remote model. `--model` controls unchanged local Hebrew
+faster-whisper CPU/int8 recognition; `--copilot-model` selects remote interpretation
+and, for the agent, the controller too. `--language he` remains local recognition.
+Replace the UTF-8 description path, or omit `--description-file` if none is supplied.
+
+Unchanged deterministic extraction uses interval frames:
+
+```powershell
+.\.venv\Scripts\reels-to-text.exe extract 'C:\videos\case-01.mp4' `
+  --output '.\.tools\runs\deterministic' `
+  --model 'C:\models\faster-whisper-small' --language he `
+  --copilot-home 'C:\copilot-home' --copilot-model 'YOUR-COPILOT-MODEL' `
+  --description-file 'C:\videos\case-01.txt' `
+  --profile travel --interval 5 --max-frames 40 --max-edge 1280 `
+  --ffmpeg '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe' `
+  --ffprobe '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe'
+```
+
+Agent text scope never collects or sends frames and needs no Zakira:
+
+```powershell
+.\.venv\Scripts\reels-to-text.exe agent-extract 'C:\videos\case-01.mp4' `
+  --output '.\.tools\runs\agent-text' --evidence-mode text-supported `
+  --model 'C:\models\faster-whisper-small' --language he `
+  --copilot-home 'C:\copilot-home' --copilot-model 'YOUR-COPILOT-MODEL' `
+  --description-file 'C:\videos\case-01.txt' `
+  --profile travel --run-timeout 1800 --max-tool-invocations 12 `
+  --ffmpeg '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe' `
+  --ffprobe '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe'
+```
+
+Multimodal scope permits optional Zakira scenes plus exact decoded first/last-frame
+anchors. It does not force the controller to request frames; omissions are recorded.
+There is no agent `--interval`. The following explicit backend overrides equal the
+project-local defaults; application media tools and Zakira media tools stay separate:
+
+```powershell
+.\.venv\Scripts\reels-to-text.exe agent-extract 'C:\videos\case-01.mp4' `
+  --output '.\.tools\runs\agent-multimodal' --evidence-mode multimodal `
+  --model 'C:\models\faster-whisper-small' --language he `
+  --copilot-home 'C:\copilot-home' --copilot-model 'YOUR-COPILOT-MODEL' `
+  --description-file 'C:\videos\case-01.txt' `
+  --profile travel --run-timeout 1800 --max-tool-invocations 12 `
+  --max-frames 40 --max-edge 1280 `
+  --ffmpeg '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe' `
+  --ffprobe '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe' `
+  --zakira-executable '.\.tools\zakira\bin\zakira-replay.exe' `
+  --zakira-ffmpeg '.\.tools\zakira\media\ffmpeg-8.0.1-essentials_build\bin\ffmpeg.exe' `
+  --zakira-ffprobe '.\.tools\zakira\media\ffmpeg-8.0.1-essentials_build\bin\ffprobe.exe'
+```
+
+Zakira **0.17.2** requires its compatible **FFmpeg/ffprobe 8.0.1**, not the
+application's FFmpeg 9. Its local synthetic/version/hash preflight adds overhead
+even if the controller later omits frames. Scenes plus anchors must fit
+`--max-frames` (1-40, including anchors); overflow fails, never silently truncates.
+Scene boundaries can miss brief overlays or small text; this is not continuous
+watching, OCR, or guaranteed coverage. `--subtitles`, `--description-file`,
+`--source-url` (provenance only), `--profile`, and `--evidence-matching` are supported.
+URL feasibility experiments do **not** establish production Instagram/Facebook
+intake, authenticated Playwright login, rate-limit avoidance, or paid-downloader
+replacement. Neither videos nor description links are fetched.
+
+Before any model request, stderr discloses eligible remote text/images, retention,
+and effective limits. Defaults are 1,800 seconds per run, 120 per media operation,
+1,200 for transcription, 180 for interpretation, 12 attempted tool invocations,
+and 65,536 UTF-8 bytes per tool reply. Override with `--run-timeout`,
+`--media-timeout`, `--transcription-timeout`, `--interpretation-timeout`,
+`--max-tool-invocations`, and `--max-tool-reply-bytes`. Rejected/repeated/paging
+requests also consume the tool budget. `--max-interpretation-calls` is fixed at 1.
+There is at most one controller plus one isolated interpreter top-level request,
+with no interpretation transport retry. Internal inference rounds, tokens, and
+billing are **not** capped by that request count. Compared with deterministic
+extraction, controller reasoning and tool rounds add latency and provider usage.
+
+Only the durably saved Hebrew reply goes to stdout; safe tool traces, limitations,
+state/result paths, and cleanup/operational warnings go to stderr. Exit codes:
+`0` saved success (including empty recommendations), `1` failure, `2` argument
+error **or saved success with cleanup/operational warnings**, `130` cancellation.
+Inspect stderr and the saved attempt before retrying; do not repeat paid
+interpretation just to retry cleanup. Failures never switch to deterministic
+extraction or another provider. Private evidence, source paths, frames, requests,
+attempts, and failed temporary media remain in the printed run directory without
+automatic expiry or encryption. See **Agent deadlines, saved success, and recovery**
+for bounded teardown, retained-bundle recovery, and post-success cleanup rules.
+The documented CLI flows are checked with synthetic inputs and mocked providers;
+no live-runtime compatibility or real-video quality comparison is claimed yet.
+
 ### Experimental agent foundation (Python API)
 
-The opt-in agent foundation is separate from the existing deterministic CLI.
-It currently provides strict tool contracts, an isolated Copilot controller-session
-factory, and a host dispatcher tested with fake async handlers. **Real media
-handlers, persisted agent traces, the `agent-extract` command, and the 12-reel
-comparison are not connected yet.** Existing commands remain unchanged.
+The opt-in agent provides strict tool contracts, an isolated Copilot controller,
+shared local media handlers, bounded evidence pages, per-run caching, atomic private
+checkpoints, frozen interpretation, and post-success cleanup. The 12-reel quality
+comparison remains pending.
 
 The six tool definitions in `reels_to_text.agent_tools.TOOL_DEFINITIONS` expose
 JSON schemas and typed outcomes:
@@ -59,8 +157,8 @@ directory. A model-provided handle or natural-language answer cannot finalize a 
 `AgentDispatcher` enforces subtitle discovery before speech, required supplementary
 speech when audio exists, retention of supplied inputs, text-scope frame denial,
 finalization prerequisites, and rejection of evidence changes after interpretation.
-Handlers must be async and cancellation-safe; subprocess termination will be wired
-with the real media handlers. Handler failures stop the run, while argument/scope
+Handlers must be async and cancellation-safe; local collection runs in an owned
+subprocess tree rather than an abandoned worker thread. Handler failures stop the run, while argument/scope
 rejections return bounded reasons and any required tools.
 
 The following complete Python example runs **offline**, uses only fake handlers,
@@ -108,17 +206,160 @@ Default host limits are 12 attempted tool invocations (including rejected reques
 evidence pages, and repeated requests), one interpretation submission, 1,800 seconds
 per run, 120 seconds per ordinary tool operation, 1,200 seconds for recognition,
 and 180 seconds for interpretation. Each operation is also bounded by remaining
-run time. Tool replies are limited to 64 KiB of serialized UTF-8; oversized replies
-fail explicitly and must be paginated by the handler. Evidence caching and full
-pagination/storage adapters belong to the subsequent implementation tasks.
+run time. Tool replies are limited to 64 KiB of serialized UTF-8. The shared handlers
+paginate complete retained evidence; follow `next_page` with the returned `page_size`
+unchanged. Oversized text uses `text_fragment` items with the original evidence ID,
+kind, timestamps (only for timed evidence), character offset and total character
+count. Offsets count Unicode characters, not UTF-8 bytes; concatenate fragments in
+order. These are controller views, not new evidence IDs or truncated interpretation
+inputs. Equivalent concurrent/repeated collection calls share one result and retain
+stable identifiers; each dispatch still consumes an invocation and records a cache hit.
+
+`preflight_agent(...)` in `reels_to_text.agent_collection` probes and hashes the
+authorized video, validates/snapshots supplied subtitles and descriptions, loads the
+profile, and creates a writable unique run before any controller request.
+`AgentCollection(preflight).dispatcher` binds the concrete handlers. Speech/frame
+settings cannot change within a run. Supplied text is read from the validated
+snapshot, not reopened by a model-selected path; replacement video identities fail
+explicitly. Omitted descriptions remain absent and captions never establish complete
+speech coverage. Multimodal frame sampling is optional and audio-independent;
+without frames, checkpoints explicitly report **no visual analysis**.
+
+The private retained layout currently includes `RUN\agent-run.json` (sidecar
+version 2; version 1 remains readable), `RUN\<operation>-<unique-id>.request.json`
+and `.result.json`, retained `RUN\zakira\...` frame artifacts, and owned
+`RUN\temporary-media\audio.wav` plus local recognition
+request/response text when speech runs. The sidecar atomically checkpoints complete
+collected evidence, original input hashes/protected identities, model/profile and
+effective settings, actual stage states/timings, scope/omissions, bounded tool traces,
+cache hits, and explicit owned-media targets. Not-run stages are not recorded as
+successes. Admitted top-level request allowances are separate from unobserved (`null`)
+actual submissions, inference, token and provider-unit measurements. Admission reserves
+budget before transport and is not proof of a transmitted or billed request.
+Credentials, authenticated-home settings,
+private model reasoning and raw provider diagnostics are not checkpoint fields.
+Worker stderr is not retained. Evidence/profile text and local paths are private
+user data; none of these files are encrypted or automatically expired.
+
+Checkpoint replacement errors are explicit failures and preserve the previous
+canonical checkpoint; uniquely named `agent-run.*.pending.json` files can remain
+after failed writes. `load_agent_state(run)` validates this sidecar without rewriting
+ordinary or legacy bundles. A checkpoint is **not** a frozen `manifest.json` or saved
+interpretation success. Interpretation freezes the ordinary manifest before the
+isolated interpreter runs. Only matching durable successful attempt/result/Hebrew-reply
+files can finalize the run; free-form controller text is never published as the result.
+
+#### Agent-only Zakira framing
+
+Multimodal agent preflight now requires the project-local **Zakira 0.17.2**
+executable and isolated **FFmpeg/ffprobe 8.0.1** pair. The unbuilt 0.17.4 source
+checkout is not the installed version. Run from the project root:
+
+```powershell
+# Fresh installation only; do not reinstall over an existing local tool.
+dotnet tool install Zakira.Replay --version 0.17.2 --tool-path '.\.tools\zakira\bin'
+# Extract the separately obtained official 8.0.1 essentials ZIP:
+New-Item -ItemType Directory -Force '.\.tools\zakira\media' | Out-Null
+Expand-Archive 'C:\Downloads\ffmpeg-8.0.1-essentials_build.zip' '.\.tools\zakira\media'
+
+& '.\.tools\zakira\bin\zakira-replay.exe' version
+& '.\.tools\zakira\media\ffmpeg-8.0.1-essentials_build\bin\ffmpeg.exe' -version
+```
+
+`preflight_agent(..., settings=AgentSettings(..., evidence_mode="multimodal"), ...)`
+selects these paths by default. Hosts can explicitly supply `zakira_settings=`
+`ZakiraSettings(executable=..., ffmpeg=..., ffprobe=...)`; model tool arguments
+cannot. Preflight checks hashes/versions and exercises a local synthetic scene
+capture before controller submission. It never installs dependencies. Text-only
+agent runs do not require Zakira. The production deterministic sampler is unchanged.
+
+The adapter losslessly remuxes only the authorized video stream into owned
+`RUN\temporary-media\zakira-input\source.mkv`, checks its decoded timeline, and uses
+an isolated generated configuration/environment, not the user's general Zakira
+configuration. Local scene capture has downloads, grouping, sharpness selection,
+and smart crop disabled. It does not invoke audio extraction, transcription, OCR,
+vision, a browser, a URL resolver, or Zakira MCP. Hebrew recognition remains our
+existing local `faster-whisper` CPU/int8 path.
+
+Zakira supplies scene frames; host FFmpeg selects the exact first/last decoded
+frames by index. Requested spot-seek times are not used as actual citations.
+Actual scene times are matched to the staged decoded timeline and mapped onto
+the original first-video-frame clock, including nonzero-start/VFR inputs.
+Distinct decoded frames are not merged because their perceptual hashes look alike.
+The complete set must fit 40 frames (or the explicitly smaller host budget).
+Detector-cap warnings, overflows, invalid artifacts, or missing anchors fail the
+whole operation without truncation or a legacy/provider fallback. Frames do not
+constitute OCR, continuous watching, or guaranteed brief-overlay coverage.
+
+`RUN\zakira\runs\scenes\frame-capture.json`, original scene/anchor JPEGs, and the
+generated config remain inspectable. Version 2 sidecars retain source/staged hashes,
+executable and managed-payload identities, media versions, complete visual policy,
+application/backend IDs, actual times, warnings, and ownership. Only the staged video
+is temporary; source inputs, frame images, and provenance are retained. Agent success
+and ordinary retained-bundle recovery share the guarded post-success cleanup below.
+No production URL/login support or paid-downloader replacement is implied.
+
+For a **local framing-only comparison**, using already downloaded files:
+
+```powershell
+.\.venv\Scripts\python.exe .\scripts\compare_zakira_frames.py 'C:\videos\case-01.mp4' `
+  --ffmpeg '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe' `
+  --ffprobe '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe'
+```
+
+Open the printed `index.html` in a browser. Each side lists actual timestamps and
+clickable full-size images; `report.json` retains settings, identities, provenance,
+and failures. Outputs default to ignored `.tools\zakira\comparisons`. This performs
+no acquisition, transcription, or model calls and does not score semantic quality
+or implement the separate frozen-dataset/orchestration evaluation tasks.
 
 `controller_session(settings, host.dispatch)` is a **remote-capable** async context
 manager: it verifies existing authentication and the effective six-tool registry
 before yielding, but does not itself send evidence. `run_controller(host)` submits
 one controller SDK request with the authorized resource summary, ignores free-form
 controller answers, and returns only `host.finish()`'s saved reply. Production
-callers must provide preflighted inputs, real handlers, and remote-data disclosure;
-this foundation API is not yet a ready-to-use extraction pipeline.
+callers must provide preflighted inputs and remote-data disclosure. `AgentCollection`
+connects the interpreter and post-success cleanup; `agent-extract` supplies the host
+preflight, disclosure, trace reporting, and saved-reply/exit routing shown above.
+
+#### Agent deadlines, saved success, and recovery
+
+The host rechecks remaining whole-run time after queued/binding work and before
+controller/interpreter submissions. Media/recognition workers receive the remaining
+stage/run allowance, including worker startup; Zakira scenes and host boundary
+anchors share their worker's total allowance. Timeout, user cancellation, or
+invocation exhaustion stops and joins the owned worker tree before closing the
+controller SDK session/runtime. POSIX workers own process groups; Windows workers
+also use kill-on-close jobs so an unexpected worker exit cannot orphan descendants.
+Partial scene/anchor outputs never become a published frame set.
+
+Processing deadlines exclude bounded teardown: local-handler joining allows up to
+65 seconds, and SDK abort, graceful close, force-stop, and cancellation-drain waits
+are individually limited to five seconds. SDK resources are also force-stopped if
+startup is cancelled. These limits are operational bounds, not latency or billing
+guarantees; no new model request or collection stage is admitted after termination.
+
+`SavedRecommendationReply.cleanup_errors` describes incomplete temporary-media
+deletion; `.operational_errors` separately describes late controller cancellation,
+shutdown, or checkpoint failures. A committed validated reply remains successful,
+including an empty recommendation list. Repeated finalization neither reinterprets
+nor repeats cleanup. Version 2 sidecars checkpoint both diagnostic lists when
+writable; checkpoint failure after saved success cannot erase the attempt, but its
+final diagnostics may exist only in the returned Python object. No raw SDK error
+payload is included in these diagnostic lists.
+
+After failed interpretation with a frozen `manifest.json`, inspect the retained
+bundle and use the existing `reinterpret` command rather than recollecting media.
+Reinterpretation is a new remote request requiring your authorization, not an
+automatic retry. It validates any version 1/2 agent sidecar against the bundle
+**before** interpretation, preserves its explicit evidence scope, and deletes
+registered audio/staged video only after the new reply is durably saved. Malformed,
+unsupported, linked, or mismatching metadata fails explicitly; do not remove a
+sidecar merely to bypass that error. Earlier attempts, source inputs, canonical
+frames, original Zakira provenance, and speech request/response artifacts remain.
+If there is no frozen manifest, retain the failed run for inspection; it is not a
+reinterpretable bundle. If cleanup alone failed, inspect/remove only the named owned
+media rather than repeating paid interpretation.
 
 Only the six application callbacks bypass interactive permission prompts; host
 validation still applies to every dispatch. Built-in/MCP tools, inherited context,
@@ -270,7 +511,9 @@ the durable `.result`, `.reply_he`, and `.attempt_directory`.
 Cleanup never recursively scans/deletes a directory. New manifests list explicit
 audio/video targets in `collection.temporary_media`; older manifests' recorded
 `collection.speech.temporary_audio_path` remains supported. Targets must be direct
-files in that run's `temporary-media` directory. Linked/reparse-point paths,
+files in that run's `temporary-media` directory, or the agent's explicitly registered
+`temporary-media\zakira-input\source.mkv` staged copy. All use the same path guards.
+Linked/reparse-point paths,
 multiply linked files, escaping paths, supplied inputs, and retained frames are
 refused. The current collector reads the original video directly, so it creates
 no video copy; recorded application-owned video copies follow the same policy.
@@ -401,7 +644,9 @@ servers. Permissions and pre-tool hooks deny access; an attempted permission/too
 operation fails interpretation. A timeout aborts the active request and does not
 retry. Only a disconnected transport or exited runtime may receive one retry,
 using another fresh client/session. Setup and response waiting share the
-configurable deadline; cancellation also allows up to five seconds for abort.
+configurable deadline; submission uses the budget remaining after setup/preparation.
+Cancellation/teardown separately bounds each SDK abort, close, force-stop, and
+cancellation-drain wait to five seconds.
 Model errors and invalid output are not transport retries.
 
 The SDK receives a JSON-schema dictionary with unsupported numeric bounds and

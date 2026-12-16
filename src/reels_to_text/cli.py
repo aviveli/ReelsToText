@@ -10,6 +10,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from reels_to_text.agent import AgentError, AgentSettings, run_controller
+from reels_to_text.agent_collection import AgentCollection, preflight_agent
+from reels_to_text.attempts import SavedRecommendationReply
 from reels_to_text.bundles import collect_evidence, load_manifest
 from reels_to_text.copilot_adapter import DEFAULT_COPILOT_MODEL, CopilotSettings
 from reels_to_text.descriptions import collect_description
@@ -21,6 +24,7 @@ from reels_to_text.models import FrameEvidence, PostDescriptionEvidence
 from reels_to_text.profiles import ExtractionProfile, load_profile
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
+from reels_to_text.zakira import ZakiraSettings
 
 
 def _positive_timeout(value: str) -> float:
@@ -56,18 +60,168 @@ def _interpret_run(run: Path, settings: CopilotSettings, profile: ExtractionProf
             file=sys.stderr,
         )
         return 1
+    return _report_saved_reply(output)
+
+
+def _report_saved_reply(
+    output: SavedRecommendationReply,
+    *,
+    limitations: Sequence[str] = ("Sampling/resizing may hide brief or small text.",),
+) -> int:
     print(output.reply_he)
     print(f"Result and reply saved at {output.attempt_directory}.", file=sys.stderr)
-    print("Sampling/resizing may hide brief or small text.", file=sys.stderr)
+    for limitation in limitations:
+        print(limitation, file=sys.stderr)
     if output.cleanup_errors:
         print("Extraction succeeded; temporary-media cleanup is incomplete.", file=sys.stderr)
         for error in output.cleanup_errors:
             print(error, file=sys.stderr)
-        return 2
+    else:
+        print(
+            "Temporary-media cleanup complete; inputs and retained evidence preserved.",
+            file=sys.stderr,
+        )
+    if output.operational_errors:
+        print("Extraction succeeded; agent operational issues remain.", file=sys.stderr)
+        for error in output.operational_errors:
+            print(error, file=sys.stderr)
+    return 2 if output.cleanup_errors or output.operational_errors else 0
+
+
+def _agent_extract(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    try:
+        settings = AgentSettings(
+            home=str(args.copilot_home),
+            model=args.copilot_model,
+            evidence_mode=args.evidence_mode,
+            timeout_seconds=args.interpretation_timeout,
+            evidence_matching=args.evidence_matching,
+            run_timeout_seconds=args.run_timeout,
+            media_timeout_seconds=args.media_timeout,
+            transcription_timeout_seconds=args.transcription_timeout,
+            max_tool_invocations=args.max_tool_invocations,
+            max_interpretation_calls=args.max_interpretation_calls,
+            max_tool_reply_bytes=args.max_tool_reply_bytes,
+        )
+        speech = TranscriptionSettings(
+            model=args.model,
+            language=args.language,
+            cpu_threads=args.cpu_threads,
+            timeout_seconds=args.transcription_timeout,
+            evidence_matching=args.evidence_matching,
+        )
+        frames = FrameSamplingSettings(max_frames=args.max_frames, max_edge=args.max_edge)
+        backend = None
+        overrides = {
+            key: str(value)
+            for key, value in {
+                "executable": args.zakira_executable,
+                "ffmpeg": args.zakira_ffmpeg,
+                "ffprobe": args.zakira_ffprobe,
+            }.items()
+            if value is not None
+        }
+        if settings.evidence_mode == "multimodal":
+            defaults = ZakiraSettings.project_local(Path.cwd()).model_dump()
+            backend = ZakiraSettings(
+                **{
+                    **defaults,
+                    **overrides,
+                    "max_frames": frames.max_frames,
+                    "max_edge": frames.max_edge,
+                }
+            )
+        elif overrides:
+            parser.error("Zakira executable options require --evidence-mode multimodal.")
+    except ValidationError as error:
+        parser.error(f"Invalid agent settings: {error}")
+    bound = None
+    try:
+        bound = preflight_agent(
+            args.video,
+            args.output,
+            settings=settings,
+            speech_settings=speech,
+            frame_settings=frames,
+            zakira_settings=backend,
+            tools=MediaTools(args.ffmpeg, args.ffprobe, args.media_timeout),
+            supplied_subtitles=args.subtitles,
+            description_file=args.description_file,
+            source_url=args.source_url,
+            profile=args.profile,
+        )
+        collection = AgentCollection(bound)
+    except (MediaStageError, AgentError, InterpretationError, OSError, ValueError) as error:
+        stage = error.stage if isinstance(error, MediaStageError) else "configuration/storage"
+        print(
+            f"Agent preflight failed at {stage} ({type(error).__name__}); "
+            "check local inputs, dependencies, profile, home, and output permissions. "
+            "No model request started.",
+            file=sys.stderr,
+        )
+        if bound is not None:
+            print(f"Retained agent run: {bound.run_directory}.", file=sys.stderr)
+        return 1
     print(
-        "Temporary-media cleanup complete; inputs and retained evidence preserved.", file=sys.stderr
+        "Remote agent extraction: speech, subtitles, supplied descriptions, and profile text "
+        "may be sent to Copilot; multimodal scope may also send selected frame images. "
+        "Controller and isolated interpreter requests consume provider usage. "
+        "Source URLs/links are not fetched.",
+        file=sys.stderr,
     )
-    return 0
+    print(
+        f"Scope={settings.evidence_mode}; limits: tools={settings.max_tool_invocations}, "
+        f"interpretations={settings.max_interpretation_calls}, "
+        f"run={settings.run_timeout_seconds:g}s, media={settings.media_timeout_seconds:g}s, "
+        f"recognition={settings.transcription_timeout_seconds:g}s, "
+        f"interpretation={settings.timeout_seconds:g}s, "
+        f"tool replies={settings.max_tool_reply_bytes} UTF-8 bytes. "
+        "At most one controller plus one interpreter top-level SDK request; "
+        "internal inference/token/billing usage is not capped by this request count.",
+        file=sys.stderr,
+    )
+    print(
+        f"Private inputs/evidence, traces, attempts, and failed media are retained without "
+        f"automatic expiry under {bound.run_directory}. Nothing is encrypted automatically.",
+        file=sys.stderr,
+        flush=True,
+    )
+    try:
+        output = asyncio.run(run_controller(collection.dispatcher))
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        print("Agent extraction cancelled; no successful reply.", file=sys.stderr)
+        return 130
+    except (
+        AgentError,
+        MediaStageError,
+        InterpretationError,
+        OSError,
+        ValueError,
+        TypeError,
+    ) as error:
+        print(
+            f"Agent extraction failed ({type(error).__name__}); no successful reply.",
+            file=sys.stderr,
+        )
+        if collection.dispatcher.remaining_seconds <= 0:
+            print("Agent whole-run deadline exhausted.", file=sys.stderr)
+        if collection.dispatcher.invocation_count > settings.max_tool_invocations:
+            print("Agent tool-invocation budget exhausted.", file=sys.stderr)
+        return 1
+    finally:
+        for entry in collection.dispatcher.trace:
+            print(
+                f"Agent tool {entry.tool}: {entry.outcome}; "
+                f"elapsed={entry.elapsed_seconds:.3f}s; cache_hit={entry.cache_hit}.",
+                file=sys.stderr,
+            )
+        print(
+            f"Agent state={collection.dispatcher.state}; private trace: "
+            f"{bound.run_directory / 'agent-run.json'}. "
+            f"Any remaining temporary media: {bound.run_directory / 'temporary-media'}.",
+            file=sys.stderr,
+        )
+    return _report_saved_reply(output, limitations=collection.limitations)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -99,17 +253,28 @@ def main(argv: Sequence[str] | None = None) -> int:
     extract = commands.add_parser(
         "extract", help="Collect local evidence, then send it to Copilot for a saved Hebrew reply."
     )
+    agent = commands.add_parser(
+        "agent-extract", help="Opt into bounded agent-led extraction of a local video."
+    )
+    agent.add_argument("--evidence-mode", required=True, choices=["text-supported", "multimodal"])
+    agent.add_argument("--run-timeout", type=_positive_timeout, default=1800.0, metavar="SECONDS")
+    agent.add_argument("--max-tool-invocations", type=int, default=12)
+    agent.add_argument("--max-interpretation-calls", type=int, default=1, choices=[1])
+    agent.add_argument("--max-tool-reply-bytes", type=int, default=65_536)
+    agent.add_argument("--zakira-executable", type=Path)
+    agent.add_argument("--zakira-ffmpeg", type=Path)
+    agent.add_argument("--zakira-ffprobe", type=Path)
     reinterpret = commands.add_parser(
         "reinterpret", help="Send retained evidence to Copilot without re-running media collection."
     )
     reinterpret.add_argument("run_directory", type=Path)
-    for command in (speech, collect, extract, reinterpret):
+    for command in (speech, collect, extract, reinterpret, agent):
         command.add_argument(
             "--evidence-matching",
             action="store_true",
             help="Experimental short speech passages and frame/text matching; off by default.",
         )
-    for command in (extract, reinterpret):
+    for command in (extract, reinterpret, agent):
         command.add_argument(
             "--copilot-home", type=Path, required=True, help="Existing authenticated Copilot home."
         )
@@ -127,20 +292,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     inspect.add_argument("run_directory", type=Path)
     inspect.add_argument("--json", action="store_true", help="Print the retained manifest.")
-    for command in (probe, frames, speech, subtitles, description, collect, extract):
+    for command in (probe, frames, speech, subtitles, description, collect, extract, agent):
         command.add_argument("video", type=Path)
         command.add_argument("--ffmpeg", type=Path, default="ffmpeg")
         command.add_argument("--ffprobe", type=Path, default="ffprobe")
         command.add_argument(
             "--media-timeout", type=_positive_timeout, default=120, metavar="SECONDS"
         )
-    for command in (frames, collect, extract):
+    for command in (frames, collect, extract, agent):
         command.add_argument("--output", type=Path, required=True, help="Parent of new output.")
-        command.add_argument("--interval", type=float, default=5.0, metavar="SECONDS")
         command.add_argument("--max-frames", type=int, default=40)
         command.add_argument("--max-edge", type=int, default=1280, metavar="PIXELS")
+    for command in (frames, collect, extract):
+        command.add_argument("--interval", type=float, default=5.0, metavar="SECONDS")
     speech.add_argument("--output", type=Path, required=True, help="Parent of new temporary-media.")
-    for command in (speech, collect, extract):
+    for command in (speech, collect, extract, agent):
         command.add_argument(
             "--model", required=True, help="Downloaded multilingual model directory."
         )
@@ -150,18 +316,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--cpu-threads", type=int, default=4)
         command.add_argument("--transcription-timeout", type=_positive_timeout, default=1200.0)
     speech.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
-    for command in (subtitles, collect, extract):
+    for command in (subtitles, collect, extract, agent):
         command.add_argument(
             "--subtitles", type=Path, help="Optional supplied UTF-8 SRT/WebVTT file."
         )
     subtitles.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
-    for command in (description, collect, extract):
+    for command in (description, collect, extract, agent):
         command.add_argument(
             "--description-file", type=Path, help="Optional UTF-8 description file."
         )
         command.add_argument("--source-url", help="Optional provenance only; never fetched.")
     description.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     args = parser.parse_args(argv)
+    if args.command == "agent-extract":
+        return _agent_extract(args, parser)
     copilot_settings = None
     profile = None
     if args.command in ("extract", "reinterpret"):

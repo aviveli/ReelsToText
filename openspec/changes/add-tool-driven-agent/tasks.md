@@ -35,9 +35,9 @@ Implement in dependency order. Start with group 1: agent creation and tool defin
 
 ## 4. Opt-in CLI integration
 
-- [ ] 4.1 Add `agent-extract` with existing-style inputs, authenticated home, profile/model settings, output location, explicit evidence mode, and finite host budgets. Verify help/argument tests, invalid-input preflight, remote-data disclosure before model execution, and unchanged routing/defaults for every existing command.
-- [ ] 4.2 Connect agent traces, safe stderr diagnostics, saved Hebrew stdout, and existing-style exit outcomes. Verify mocked end-to-end success, valid empty output, stage failure, no interpretation, deadline exhaustion, durable success with cleanup error, and no silent deterministic/provider fallback.
-- [ ] 4.3 Document PowerShell setup and agent-versus-deterministic examples, including separate Zakira executable/configuration and compatible FFmpeg, unchanged local Hebrew model versus remote interpretation model settings, budget semantics, retained private data, scene-plus-boundary limitations, and extra orchestration usage. State that URL feasibility is not production intake/login support. Verify examples with synthetic inputs and mocked providers; do not make live calls in documentation checks.
+- [x] 4.1 Add `agent-extract` with existing-style inputs, authenticated home, profile/model settings, output location, explicit evidence mode, and finite host budgets. Verify help/argument tests, invalid-input preflight, remote-data disclosure before model execution, and unchanged routing/defaults for every existing command.
+- [x] 4.2 Connect agent traces, safe stderr diagnostics, saved Hebrew stdout, and existing-style exit outcomes. Verify mocked end-to-end success, valid empty output, stage failure, no interpretation, deadline exhaustion, durable success with cleanup error, and no silent deterministic/provider fallback.
+- [x] 4.3 Document PowerShell setup and agent-versus-deterministic examples, including separate Zakira executable/configuration and compatible FFmpeg, unchanged local Hebrew model versus remote interpretation model settings, budget semantics, retained private data, scene-plus-boundary limitations, and extra orchestration usage. State that URL feasibility is not production intake/login support. Verify examples with synthetic inputs and mocked providers; do not make live calls in documentation checks.
 
 ## 5. Private comparison and bounded tuning
 
