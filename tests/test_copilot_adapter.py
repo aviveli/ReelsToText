@@ -140,6 +140,89 @@ def run(adapter, request):
     return asyncio.run(adapter.interpret(request))
 
 
+def test_explicit_text_scope_excludes_frames_mapping_and_visual_citations(
+    sdk, retained_bundle, tmp_path
+):
+    from reels_to_text.copilot_adapter import _prompt
+
+    root, bundle = retained_bundle
+    adapter = CopilotInterpreter(
+        CopilotSettings(home=str(tmp_path), evidence_matching=True),
+        tmp_path / "scoped-attempts",
+        evidence_mode="text-supported",
+    )
+    saved = asyncio.run(adapter.extract_recommendations(bundle, frame_root=root))
+    call = sdk.sessions[0].send_and_wait.call_args
+    prompt = json.loads(call.args[0])
+    assert prompt["contact_sheets"] == []
+    assert "frame_text_temporal_index" not in prompt
+    assert call.kwargs["attachments"] == []
+    assert "\u05d7\u05d6\u05d5\u05ea\u05d9" in saved.reply_he
+    assert (
+        json.loads((saved.attempt_directory / "attempt.json").read_text())["evidence_mode"]
+        == "text-supported"
+    )
+    assert "frame_text_temporal_index" not in _prompt(
+        InterpretationRequest(
+            duration_seconds=1.0,
+            text_evidence=[],
+            contact_sheets=[],
+            profile_instructions="Synthetic",
+            evidence_mode="text-supported",
+        ),
+        evidence_matching=True,
+    )
+
+
+def test_agent_transport_failure_is_not_retried(sdk, tmp_path, evidence_request):
+    sdk.effects = [ConnectionError("Synthetic transport loss")]
+    adapter = CopilotInterpreter(
+        CopilotSettings(home=str(tmp_path)), tmp_path / "attempts", transport_retries=0
+    )
+    with pytest.raises(InterpretationError, match="no retry"):
+        run(adapter, evidence_request)
+    assert len(sdk.sessions) == 1
+    sdk.sessions[0].send_and_wait.assert_awaited_once()
+    attempt = next(adapter.output_directory.iterdir())
+    assert json.loads((attempt / "attempt.json").read_text())["status"] == "failed"
+    assert not (attempt / "reply.txt").exists()
+
+
+def test_text_scope_rejects_citation_to_excluded_frame(sdk, retained_bundle, tmp_path):
+    root, bundle = retained_bundle
+    sdk.effects = [
+        lambda *args, **kwargs: SimpleNamespace(
+            data=SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "schema_version": 2,
+                        "recommendations": [
+                            {
+                                "name": "Synthetic",
+                                "category": "cafe",
+                                "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
+                                "evidence_refs": [
+                                    {"evidence_id": "frame-001", "timestamp_seconds": 0.0}
+                                ],
+                            }
+                        ],
+                    }
+                )
+            )
+        )
+    ]
+    adapter = CopilotInterpreter(
+        CopilotSettings(home=str(tmp_path)),
+        tmp_path / "attempts",
+        evidence_mode="text-supported",
+        transport_retries=0,
+    )
+    with pytest.raises(ResultValidationError, match="Unknown evidence"):
+        asyncio.run(adapter.extract_recommendations(bundle, frame_root=root))
+    assert len(sdk.sessions) == 1
+    assert not list(adapter.output_directory.glob("*\\reply.txt"))
+
+
 def test_fresh_isolated_session_denies_tools_and_context_and_retains_sheets(
     sdk, adapter, evidence_request, tmp_path
 ):
@@ -303,7 +386,7 @@ def test_bundle_sends_only_intended_evidence_and_all_40_frames(sdk, adapter, ret
     ]
     assert (root / "retained.png").read_bytes() == original
     assert call.kwargs["response_schema"] == _response_schema()
-    assert call.kwargs["timeout"] == 180.0
+    assert 0 < call.kwargs["timeout"] <= 180.0
 
 
 def test_frame_text_index_orders_frames_and_distinguishes_overlap_from_nearby_context(
@@ -636,7 +719,9 @@ def test_transport_does_not_retry_more_than_once(sdk, adapter, evidence_request)
     assert len(sdk.sessions) == 2
 
 
-@pytest.mark.parametrize("failure", [TimeoutError(), RuntimeError("model rejected output")])
+@pytest.mark.parametrize(
+    "failure", [TimeoutError(), RuntimeError("model rejected output"), Exception("session error")]
+)
 def test_timeout_and_nontransport_failures_do_not_retry(sdk, adapter, evidence_request, failure):
     sdk.effects = [failure]
     with pytest.raises(InterpretationError):
@@ -656,6 +741,19 @@ def test_configured_deadline_cancels_and_aborts_a_hung_request(sdk, adapter, evi
     assert len(sdk.sessions) == 1
     sdk.sessions[0].abort.assert_awaited_once()
     sdk.clients[0].__aexit__.assert_awaited_once()
+
+
+def test_preparation_time_cannot_extend_or_restart_interpreter_submission_deadline(
+    sdk, adapter, evidence_request, monkeypatch
+):
+    clock = iter([0.0, 181.0])
+    monkeypatch.setattr(
+        "reels_to_text.copilot_adapter.time", SimpleNamespace(monotonic=lambda: next(clock))
+    )
+    with pytest.raises(InterpretationError, match="timed out"):
+        run(adapter, evidence_request)
+    sdk.sessions[0].send_and_wait.assert_not_awaited()
+    sdk.sessions[0].abort.assert_awaited_once()
 
 
 @pytest.mark.parametrize("scope", ["tools", "instructions", "mcp", "skills", "plugins", "agent"])
@@ -965,8 +1063,8 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
         }
     ]
     assert calls[0].kwargs["attachments"] == calls[1].kwargs["attachments"]
-    assert calls[0].kwargs["timeout"] == 17.0
-    assert calls[1].kwargs["timeout"] == 180.0
+    assert 0 < calls[0].kwargs["timeout"] <= 17.0
+    assert 0 < calls[1].kwargs["timeout"] <= 180.0
 
 
 def test_reinterpret_accepts_bare_version_one_without_rewriting_manifest(

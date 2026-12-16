@@ -77,7 +77,9 @@ def _attribution(refs: list[Citation]) -> str:
     return f"{_ACCORDING_TO} {source}"
 
 
-def validate_and_render(raw: str, bundle: EvidenceBundle) -> RecommendationReply:
+def validate_and_render(
+    raw: str, bundle: EvidenceBundle, *, no_visual_analysis: bool = False
+) -> RecommendationReply:
     """Validate first, then render names, claims, uncertainty, and actual citation types."""
     result = validate_result(raw, bundle)
     evidence_by_id = {item.id: item for item in bundle.evidence}
@@ -118,4 +120,14 @@ def validate_and_render(raw: str, bundle: EvidenceBundle) -> RecommendationReply
     lines.append(f"\u05de\u05e7\u05d5\u05e8: {source}")
     if result.recommendations:
         lines.extend(["", _DISCLAIMER])
+    if no_visual_analysis:
+        lines.extend(
+            [
+                "",
+                "\u05dc\u05d0 \u05d1\u05d5\u05e6\u05e2 \u05e0\u05d9\u05ea\u05d5\u05d7 "
+                "\u05d7\u05d6\u05d5\u05ea\u05d9; \u05ea\u05d5\u05db\u05df "
+                "\u05d7\u05d6\u05d5\u05ea\u05d9 \u05d1\u05dc\u05d1\u05d3 "
+                "\u05dc\u05d0 \u05e0\u05d1\u05d3\u05e7.",
+            ]
+        )
     return RecommendationReply(result=result, reply_he="\n".join(lines))

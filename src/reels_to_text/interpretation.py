@@ -142,9 +142,12 @@ class InterpretationRequest(Contract):
     contact_sheets: list[ContactSheet]
     profile_instructions: Text
     descriptions: list[PostDescriptionInput] = Field(default_factory=list)
+    evidence_mode: Literal["text-supported", "multimodal"] | None = None
 
     @model_validator(mode="after")
     def check_evidence(self) -> Self:
+        if self.evidence_mode == "text-supported" and self.contact_sheets:
+            raise ValueError("Text-supported interpretation cannot include images.")
         seen: set[str] = set()
         for item in self.text_evidence:
             if item.id in seen:

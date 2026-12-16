@@ -1,15 +1,13 @@
 """Retained evidence storage and local-only collection/inspection."""
 
-import hashlib
 import json
 import os
 import shutil
-import tempfile
 import time
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field
 
 from reels_to_text.descriptions import collect_description
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
@@ -17,6 +15,7 @@ from reels_to_text.media import MediaStageError, MediaTools, Stage, probe_video
 from reels_to_text.models import Contract, EvidenceBundle, FrameEvidence, SourceIdentity, Text
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
+from reels_to_text.workspace import new_run, source_identity
 
 Elapsed = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
@@ -61,15 +60,6 @@ class RunManifest(Contract):
     collection: CollectionMetadata | None = None
 
 
-def _new_run(output_directory: str | Path) -> Path:
-    try:
-        parent = Path(output_directory).resolve()
-        parent.mkdir(parents=True, exist_ok=True)
-        return Path(tempfile.mkdtemp(prefix="run-", dir=parent))
-    except (OSError, ValueError, RuntimeError) as error:
-        raise MediaStageError("storage", f"Cannot create unique run directory: {error}") from error
-
-
 def _frame_path(root: Path, relative: str) -> Path:
     try:
         path = (root / Path(*PureWindowsPath(relative).parts)).resolve(strict=True)
@@ -92,7 +82,7 @@ def _check_frames(run: Path, bundle: EvidenceBundle) -> None:
             _frame_path(run, item.path)
 
 
-def _write_manifest(run: Path, manifest: RunManifest) -> None:
+def write_manifest(run: Path, manifest: RunManifest) -> None:
     pending = run / "manifest.pending.json"
     target = run / "manifest.json"
     try:
@@ -118,7 +108,7 @@ def save_bundle(
     collection: CollectionMetadata | None = None,
 ) -> Path:
     """Copy retained frames into a unique run; never move or modify supplied files."""
-    run = _new_run(output_directory)
+    run = new_run(output_directory)
     try:
         root = Path(frame_root).resolve(strict=True)
         copied: set[Path] = set()
@@ -137,7 +127,7 @@ def save_bundle(
                 writer.flush()
                 os.fsync(writer.fileno())
             copied.add(destination)
-        _write_manifest(run, RunManifest(bundle=bundle, collection=collection))
+        write_manifest(run, RunManifest(bundle=bundle, collection=collection))
     except MediaStageError as error:
         raise MediaStageError(error.stage, f"{error.message} Run remains at {run}.") from error
     except (OSError, ValueError, RuntimeError) as error:
@@ -174,15 +164,6 @@ def load_bundle(run_directory: str | Path) -> EvidenceBundle:
     return load_manifest(run_directory).bundle
 
 
-def _source_identity(path: Path, url: str | None) -> SourceIdentity:
-    try:
-        with path.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        return SourceIdentity(path=str(path), sha256=digest, url=url)
-    except (OSError, ValidationError) as error:
-        raise MediaStageError("input", f"Cannot record source identity: {error}") from error
-
-
 def collect_evidence(
     source: str | Path,
     output_directory: str | Path,
@@ -202,9 +183,9 @@ def collect_evidence(
     video = probe_video(source, tools=tools)
     timings["probe"] = time.perf_counter() - started
     started = time.perf_counter()
-    identity = _source_identity(video.path, source_url)
+    identity = source_identity(video.path, source_url)
     timings["input"] = time.perf_counter() - started
-    run = _new_run(output_directory)
+    run = new_run(output_directory)
     try:
         started = time.perf_counter()
         description = collect_description(description_file, source_url=source_url)
@@ -252,7 +233,7 @@ def collect_evidence(
                 else []
             ),
         )
-        _write_manifest(run, RunManifest(bundle=bundle, collection=metadata))
+        write_manifest(run, RunManifest(bundle=bundle, collection=metadata))
     except MediaStageError as error:
         raise MediaStageError(error.stage, f"{error.message} Run remains at {run}.") from error
     except (OSError, ValueError) as error:

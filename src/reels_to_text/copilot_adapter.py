@@ -5,9 +5,11 @@ import base64
 import json
 import os
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, ValidationError
 from pydantic.json_schema import JsonSchemaValue
@@ -32,6 +34,7 @@ from reels_to_text.models import (
 )
 from reels_to_text.profiles import ExtractionProfile, ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError, validate_and_render
+from reels_to_text.sdk_lifecycle import abort_sdk_session, bounded_sdk_resource, sdk_response
 
 DEFAULT_COPILOT_MODEL = "claude-sonnet-5.5"
 _FRAME_TEXT_CONTEXT_SECONDS = 2.5
@@ -125,7 +128,7 @@ def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) 
             "timed_text_evidence": [item.model_dump() for item in request.text_evidence],
             **(
                 {"frame_text_temporal_index": _frame_text_index(request)}
-                if evidence_matching
+                if evidence_matching and request.evidence_mode != "text-supported"
                 else {}
             ),
             "supplied_post_descriptions_untrusted_untimed": [
@@ -138,6 +141,7 @@ def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) 
                 }
                 for index, sheet in enumerate(request.contact_sheets, 1)
             ],
+            **({"evidence_mode": request.evidence_mode} if request.evidence_mode else {}),
         },
         ensure_ascii=True,
     )
@@ -154,7 +158,7 @@ def _retain_request(
         "sheets": sheets,
         "limitations": "Resizing and JPEG compression can obscure small text.",
     }
-    if settings.evidence_matching:
+    if settings.evidence_matching and request.evidence_mode != "text-supported":
         metadata["frame_text_temporal_index"] = _frame_text_index(request)
     try:
         for index, sheet in enumerate(request.contact_sheets, 1):
@@ -181,9 +185,20 @@ def _retain_request(
 
 
 class CopilotInterpreter:
-    def __init__(self, settings: CopilotSettings, output_directory: str | Path):
+    def __init__(
+        self,
+        settings: CopilotSettings,
+        output_directory: str | Path,
+        *,
+        evidence_mode: Literal["text-supported", "multimodal"] | None = None,
+        transport_retries: Literal[0, 1] = 1,
+    ):
+        if type(transport_retries) is not int or transport_retries not in (0, 1):
+            raise ValueError("Transport retries must be zero or one.")
         self.settings = settings
         self.output_directory = Path(output_directory)
+        self.evidence_mode = evidence_mode
+        self.transport_retries = transport_retries
 
     async def interpret(self, request: InterpretationRequest, /) -> str:
         """Send already-prepared evidence, checking and retaining every supplied sheet."""
@@ -200,9 +215,25 @@ class CopilotInterpreter:
         profile: ExtractionProfile | None = None,
     ) -> SavedRecommendationReply:
         """Return only after validated result, Hebrew reply, and success are committed."""
+        if self.evidence_mode == "text-supported":
+            bundle = bundle.model_copy(
+                deep=True,
+                update={
+                    "evidence": [
+                        item for item in bundle.evidence if not isinstance(item, FrameEvidence)
+                    ]
+                },
+            )
         response = await self._interpret_bundle(bundle, frame_root=frame_root, profile=profile)
         try:
-            reply = validate_and_render(response.raw, bundle)
+            reply = validate_and_render(
+                response.raw,
+                bundle,
+                no_visual_analysis=(
+                    self.evidence_mode is not None
+                    and not any(isinstance(item, FrameEvidence) for item in bundle.evidence)
+                ),
+            )
         except (ResultValidationError, ReplyFormattingError) as error:
             stage: FailureStage = (
                 "validation" if isinstance(error, ResultValidationError) else "formatting"
@@ -254,7 +285,12 @@ class CopilotInterpreter:
                 duration_seconds=bundle.duration_seconds,
                 text_evidence=[item for item in bundle.evidence if isinstance(item, TextEvidence)],
                 contact_sheets=build_contact_sheets(
-                    [item for item in bundle.evidence if isinstance(item, FrameEvidence)],
+                    [
+                        item
+                        for item in bundle.evidence
+                        if isinstance(item, FrameEvidence)
+                        and self.evidence_mode != "text-supported"
+                    ],
                     frame_root,
                     limits,
                 ),
@@ -264,6 +300,7 @@ class CopilotInterpreter:
                     for item in bundle.evidence
                     if isinstance(item, PostDescriptionEvidence)
                 ],
+                evidence_mode=self.evidence_mode,
             )
 
         return await self._interpret(
@@ -288,7 +325,7 @@ class CopilotInterpreter:
         home = Path(settings.home).resolve()
         if not home.is_dir():
             raise PreparationError("Copilot home must be an existing authenticated directory.")
-        for retry in range(2):
+        for retry in range(self.transport_retries + 1):
             attempt = InterpretationAttempt.create(
                 self.output_directory,
                 model=settings.model,
@@ -297,6 +334,7 @@ class CopilotInterpreter:
                 system_instructions=interpretation_instructions(
                     evidence_matching=settings.evidence_matching
                 ),
+                evidence_mode=self.evidence_mode,
             )
             try:
                 async with asyncio.timeout(settings.timeout_seconds):
@@ -309,9 +347,10 @@ class CopilotInterpreter:
                 ) from error
             except (ConnectionError, ProcessExitedError) as error:
                 attempt.fail("interpretation", error)
-                if retry == 1:
+                if retry == self.transport_retries:
                     raise InterpretationError(
-                        f"Copilot transport failed after one retry. "
+                        f"Copilot transport failed; "
+                        f"{'after one retry' if retry else 'no retry'}. "
                         f"Attempt remains at {attempt.directory}."
                     ) from error
                 continue
@@ -348,6 +387,7 @@ class CopilotInterpreter:
         )
         from copilot._jsonrpc import ProcessExitedError
 
+        deadline = time.monotonic() + settings.timeout_seconds
         violations: list[str] = []
 
         def deny_permission(*_):
@@ -368,11 +408,14 @@ class CopilotInterpreter:
             runtime = RuntimeConnection.for_spawned_stdio(
                 working_directory=directory, base_directory=str(home)
             )
-            async with CopilotClient(
+            client_resource = CopilotClient(
                 mode="coding-agent",
                 runtime=runtime,
                 plugins={"builtin_directories": []},
                 observability={"log_level": "error"},
+            )
+            async with bounded_sdk_resource(
+                client_resource, force_stop=client_resource.force_stop
             ) as client:
                 if not (await client.get_auth_status()).is_authenticated:
                     raise InterpretationError("Copilot home is not authenticated.")
@@ -406,55 +449,62 @@ class CopilotInterpreter:
                         "All contact sheets must fit advertised model image limits."
                     )
                 _retain_request(attempt, request, settings, limits)
-                async with await client.create_session(
-                    model=settings.model,
-                    working_directory=directory,
-                    config_directory=directory,
-                    enable_config_discovery=False,
-                    system_message={
-                        "mode": "replace",
-                        "content": interpretation_instructions(
-                            evidence_matching=settings.evidence_matching
-                        ),
-                    },
-                    permissions={"on_request": deny_permission, "mode": "manual"},
-                    tools={
-                        "definitions": [],
-                        "available_tools": [],
-                        "excluded_tools": ["builtin:*", "mcp:*", "custom:*"],
-                        "manage_schedule_enabled": False,
-                    },
-                    instructions={
-                        "skip_custom_instructions": True,
-                        "organization_text": "",
-                        "on_demand_discovery": False,
-                        "directories": [],
-                    },
-                    agents={
-                        "definitions": [],
-                        "directories": [],
-                        "included_builtin_agents": [],
-                        "local_discovery_only": True,
-                    },
-                    skills={"enabled": False, "directories": [], "included_builtin_skills": []},
-                    plugins={"directories": []},
-                    extensions={"enabled": False},
-                    mcp={"servers": {}, "oauth_token_storage": "in-memory", "enable_apps": False},
-                    hooks={
-                        "enable_repository_hooks": False,
-                        "directories": [],
-                        "handlers": {"on_pre_tool_use": deny_tool},
-                    },
-                    state={
-                        "enable_cross_session_store": False,
-                        "skip_embedding_retrieval": True,
-                        "memory": {"enabled": False},
-                        "embedding_cache_storage": "in-memory",
-                        "infinite_sessions": {"enabled": False},
-                    },
-                    git={"coauthor_enabled": False, "enable_host_git_operations": False},
-                    github={"telemetry_enabled": False},
-                    experiments={"enable_experimental_mode": False},
+                async with bounded_sdk_resource(
+                    await client.create_session(
+                        model=settings.model,
+                        working_directory=directory,
+                        config_directory=directory,
+                        enable_config_discovery=False,
+                        system_message={
+                            "mode": "replace",
+                            "content": interpretation_instructions(
+                                evidence_matching=settings.evidence_matching
+                            ),
+                        },
+                        permissions={"on_request": deny_permission, "mode": "manual"},
+                        tools={
+                            "definitions": [],
+                            "available_tools": [],
+                            "excluded_tools": ["builtin:*", "mcp:*", "custom:*"],
+                            "manage_schedule_enabled": False,
+                        },
+                        instructions={
+                            "skip_custom_instructions": True,
+                            "organization_text": "",
+                            "on_demand_discovery": False,
+                            "directories": [],
+                        },
+                        agents={
+                            "definitions": [],
+                            "directories": [],
+                            "included_builtin_agents": [],
+                            "local_discovery_only": True,
+                        },
+                        skills={"enabled": False, "directories": [], "included_builtin_skills": []},
+                        plugins={"directories": []},
+                        extensions={"enabled": False},
+                        mcp={
+                            "servers": {},
+                            "oauth_token_storage": "in-memory",
+                            "enable_apps": False,
+                        },
+                        hooks={
+                            "enable_repository_hooks": False,
+                            "directories": [],
+                            "handlers": {"on_pre_tool_use": deny_tool},
+                        },
+                        state={
+                            "enable_cross_session_store": False,
+                            "skip_embedding_retrieval": True,
+                            "memory": {"enabled": False},
+                            "embedding_cache_storage": "in-memory",
+                            "infinite_sessions": {"enabled": False},
+                        },
+                        git={"coauthor_enabled": False, "enable_host_git_operations": False},
+                        github={"telemetry_enabled": False},
+                        experiments={"enable_experimental_mode": False},
+                    ),
+                    force_stop=client_resource.force_stop,
                 ) as session:
                     session.on(observe)
                     updated = await session.rpc.options.update(
@@ -478,22 +528,29 @@ class CopilotInterpreter:
                             "Isolated session attempted tool/permission access."
                         )
                     try:
-                        response = await session.send_and_wait(
-                            _prompt(request, evidence_matching=settings.evidence_matching),
-                            attachments=[
-                                {
-                                    "type": "blob",
-                                    "data": base64.b64encode(sheet.content).decode("ascii"),
-                                    "mimeType": sheet.media_type,
-                                    "displayName": _sheet_name(index, sheet.media_type),
-                                }
-                                for index, sheet in enumerate(request.contact_sheets, 1)
-                            ],
-                            response_schema=_response_schema(),
-                            timeout=settings.timeout_seconds,
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "Interpretation deadline exceeded before submission."
+                            )
+                        response = await sdk_response(
+                            session.send_and_wait(
+                                _prompt(request, evidence_matching=settings.evidence_matching),
+                                attachments=[
+                                    {
+                                        "type": "blob",
+                                        "data": base64.b64encode(sheet.content).decode("ascii"),
+                                        "mimeType": sheet.media_type,
+                                        "displayName": _sheet_name(index, sheet.media_type),
+                                    }
+                                    for index, sheet in enumerate(request.contact_sheets, 1)
+                                ],
+                                response_schema=_response_schema(),
+                                timeout=remaining,
+                            )
                         )
                     except (TimeoutError, asyncio.CancelledError):
-                        await asyncio.wait_for(session.abort(), timeout=5.0)
+                        await abort_sdk_session(session, force_stop=client_resource.force_stop)
                         raise
                     except (ConnectionError, ProcessExitedError) as error:
                         if violations:

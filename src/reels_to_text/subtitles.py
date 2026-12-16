@@ -216,7 +216,9 @@ def _embedded(video: ProbedVideo, tools: MediaTools) -> SubtitleTrackResult:
     )
 
 
-def _supplied(video: ProbedVideo, source: str | Path | None) -> SubtitleTrackResult:
+def collect_supplied_subtitles(
+    video: ProbedVideo, source: str | Path | None
+) -> SubtitleTrackResult:
     if source is None:
         return SubtitleTrackResult(status="absent")
     try:
@@ -249,6 +251,6 @@ def collect_subtitles(
     tools: MediaTools | None = None,
 ) -> SubtitleCollection:
     """Keep first-supported embedded and supplied tracks separate; never infer burned-in cues."""
-    supplied = _supplied(video, supplied_path)
+    supplied = collect_supplied_subtitles(video, supplied_path)
     embedded = _embedded(video, tools if tools is not None else MediaTools())
     return SubtitleCollection(embedded=embedded, supplied=supplied)

@@ -28,6 +28,7 @@ class AttemptRecord(Contract):
     profile: ExtractionProfile | None
     profile_instructions: Text
     system_instructions: Text
+    evidence_mode: Literal["text-supported", "multimodal"] | None = None
     failure_stage: FailureStage | None = None
     failure_type: Text | None = None
 
@@ -44,6 +45,7 @@ class AttemptRecord(Contract):
 class SavedRecommendationReply(RecommendationReply):
     attempt_directory: Path
     cleanup_errors: list[str] = Field(default_factory=list)
+    operational_errors: list[str] = Field(default_factory=list)
 
 
 def _write_atomic(directory: Path, filename: str, content: bytes) -> None:
@@ -70,12 +72,14 @@ class InterpretationAttempt:
         profile: ExtractionProfile | None,
         profile_instructions: str,
         system_instructions: str,
+        evidence_mode: Literal["text-supported", "multimodal"] | None = None,
     ) -> Self:
         record = AttemptRecord(
             model=model,
             profile=profile.model_copy(deep=True) if profile is not None else None,
             profile_instructions=profile_instructions,
             system_instructions=system_instructions,
+            evidence_mode=evidence_mode,
         )
         try:
             parent = output_directory.resolve()
