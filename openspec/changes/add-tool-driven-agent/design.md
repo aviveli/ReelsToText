@@ -15,6 +15,8 @@ The optional Copilot SDK is pinned to 2.0.3. Current adapter tests verify empty 
 
 The private acquisition report records 12 successful, decoded, duration-eligible videos. This confirms dataset availability, not current file integrity, description completeness, semantic ground truth, or unseen holdout status.
 
+The 2026-12-09 revision selects Zakira.Replay for agent-mode frame collection, keeps the existing Hebrew `faster-whisper` recognizer, and leaves deterministic commands unchanged. Existing checked-off frame/cache/state tasks describe the original local sampler, not the new backend. The installation and acquisition experiment below are complete; the application adapter is not implemented.
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -23,11 +25,12 @@ The private acquisition report records 12 successful, decoded, duration-eligible
 - Share processing functions, evidence identities, result validation, and media lifecycle semantics between both orchestration paths.
 - Make choice measurable without allowing the agent to redefine its own permissions or success conditions.
 - Keep all additions opt-in and make synthetic/mocked checks the default development loop.
+- Reuse Zakira scene collection and structured frame metadata through a bounded host adapter while preserving our canonical evidence contracts.
 
 **Non-Goals:**
 
 - Replacing deterministic commands, changing their defaults, or automatically promoting the agent.
-- Remote acquisition, caption scraping, OCR, browser login, new speech services, Telegram, or trip persistence.
+- Production URL acquisition, caption scraping, OCR, browser login, new speech services, Telegram, or trip persistence. The separately authorized three-link feasibility experiment does not add these capabilities to the agent.
 - New agent frameworks, subagents, independent verifier agents, arbitrary Python/shell execution, or a plugin ecosystem.
 - Reworking existing semantic-grounding experiments or completing the earlier change's remote subtitle feasibility work.
 - Running paid trials or processing the 12 reels during proposal creation.
@@ -54,7 +57,7 @@ agent-extract -> isolated controller -> typed tools ---+--> shared evidence func
                                       host-controlled cleanup
 ```
 
-Alternative: create a second repository or shell wrappers. Rejected because both would duplicate contracts, lifecycle handling, or environment configuration. A separate command is easier to compare and roll back than replacing `extract`.
+Alternative: create a second application repository or use unvalidated shell wrappers as orchestration. Rejected because both would duplicate contracts, lifecycle handling, or environment configuration. A bounded external CLI adapter inside shared host collection is different: it remains subject to our contracts and lifecycle. A separate command is easier to compare and roll back than replacing `extract`.
 
 ### 2. The controller gathers; the existing interpreter concludes
 
@@ -77,7 +80,7 @@ Initial tool definitions:
 | `extract_subtitles` | Authorized video identifier | Supplied/embedded discovery outcomes, track metadata, evidence identifiers, bounded cue page |
 | `speech_to_text` | Authorized video identifier | Local recognition outcome, language/settings identity, evidence identifiers, bounded segment page |
 | `read_description` | Authorized description identifier or the run's omitted-description identifier | Collected untimed evidence or explicit absent outcome |
-| `sample_frames` | Authorized video identifier | Frame identifiers/timestamps and retained-artifact handles; allowed only in multimodal scope |
+| `sample_frames` | Authorized video identifier | Validated Zakira scene/boundary-frame identifiers, actual timestamps, retained-artifact handles, and coverage warnings; multimodal scope only |
 | `read_evidence` | Authorized evidence-set identifier and bounded page selector | Bounded original evidence page with explicit continuation/completeness metadata |
 | `interpret_evidence` | Authorized run identifier | Saved-result/attempt handle after host freezing, interpretation, validation, and durable publication |
 
@@ -117,7 +120,7 @@ Initial configurable defaults are 12 tool invocations, one submitted interpretat
 
 Count every attempted dispatch, including malformed requests, policy denials, evidence pages, and cache hits. Count top-level controller and interpreter SDK requests separately before submission. A controller request can contain multiple internal inference rounds: report those when observable and never equate a top-level request ceiling to a token, billing, or dollar ceiling. If exact inference-level limits are unavailable, say so; tool count plus elapsed-time limits remain hard host boundaries.
 
-Use a per-run cache keyed by operation, source SHA-256, auxiliary-input identity, and effective settings. Equivalent concurrent calls share one in-flight operation; completed calls return stable identifiers. Do not cache failures as absence, repeat failed recognition automatically, or change settings inside a run. Repeated successful interpretation returns the same saved handle, never another model request.
+Use a per-run cache keyed by operation, source SHA-256, auxiliary-input identity, and effective settings. Visual identity additionally includes the backend executable version/hash, FFmpeg/ffprobe versions, adapter/schema version, and complete scene/anchor/grouping/sharpness/crop settings. Equivalent concurrent calls share one in-flight operation; completed calls return stable identifiers. Do not cache failures as absence, repeat failed recognition automatically, or change settings inside a run. Repeated successful interpretation returns the same saved handle, never another model request.
 
 Serialize mutation and freeze/finalization through a run lock. Local subprocess work must remain cancellable: cancellation cannot merely abandon a worker thread while FFmpeg or recognition continues. Reuse bounded subprocess ownership/termination, wait for owned child completion, then close the SDK session/runtime. Test deadlines during active local work and during the nested interpretation.
 
@@ -139,9 +142,49 @@ Prepare a reproducible eight-development/four-held-out split before new tuning. 
 
 Run paired cases with the same input hashes, model/profile snapshots, local ASR settings, and explicit evidence scope. Record code revision plus dirty-diff identity when applicable. Distinguish full collection runs from reinterpretation-only tests, cold from warm cache, and controller from interpreter usage. A historical output with mismatched configuration is not the baseline.
 
+Separate two comparisons. A framing comparison holds orchestration, Hebrew speech, profile, and interpreter fixed while comparing the legacy sampler with Zakira scene-plus-boundary collection. An orchestration comparison holds the frame backend/version/settings fixed through an explicit evaluation-only deterministic configuration. If the agent elects not to collect frames, report the coverage difference rather than treating it as a matched-coverage orchestration result. Do not change production deterministic defaults to make evaluation convenient. The three newly supplied URL cases are acquisition/framing smoke cases, not additions to the frozen twelve-case holdout.
+
 Use development cases for bounded tuning, freeze a candidate, then evaluate the reserved subset without feeding its outputs back into the same claimed holdout score. Preserve failed, exhausted, and not-run cases in the denominator/report. A changed candidate after seeing holdout output is a new development iteration, not fresh holdout evidence.
 
 Live invocations display per-run limits, maximum admitted top-level SDK requests, scope, and data disclosure before proceeding. No background tuning loop or fresh provider adoption is authorized. Report semantic quality, failures, latency, usage availability/units, and tool choices; no automatic winner promotion.
+
+### 9. Zakira CLI behind the existing visual tool
+
+Use the project-local CLI as an implementation detail of `sample_frames`, not as a registered MCP server or model-callable shell tool. The six-tool allowlist, opaque video IDs, text-scope denial, and no-tool interpreter remain unchanged. Bind the executable, isolated configuration, validated local video identity, output directory, and finite frame settings at preflight. The controller cannot select URLs, providers, executables, CLI flags, browser profiles, or credentials.
+
+Stage a verified owned copy of only the authorized video in an isolated workspace so automatic local sidecar discovery cannot read unrelated neighboring files. Disable automatic dependency/model downloads and omit STT, audio extraction, OCR, vision, diarization, and network/acquisition options. Use Zakira's local scene-window command for scene frames and host FFmpeg decoded-frame selection for the exact first/last anchors. This refinement was approved during implementation: Zakira spot capture reports requested seek times rather than verified decoded-frame times. Host anchors are part of the selected policy, not a fallback scene sampler. None of these invocations may contact a provider or load browser authentication. Keep the existing subtitle, supplied-description, Hebrew recognition, and interpretation paths as the sole owners of their respective stages.
+
+**Frame policy, explicitly approved after the smoke check:** collect scene frames plus first/last decoded-frame anchors on the application's first-decoded-video-frame clock, independently of speech. Deduplicate identical decoded-frame identities without discarding distinct captures merely because their perceptual hashes are similar. The complete result, including anchors, must fit the existing maximum of 40 frames. Request bounded extra detection capacity to detect overflow; fail explicitly if the selected set exceeds the cap or if scene detection reports its cap reached, rather than truncating scenes to make room. Preserve requested versus actual capture timestamps; citations use only validated actual times. Test nonzero-start and variable-rate timelines, not only ordinary zero-start reels.
+
+Scene-only smoke outputs started approximately 2.9-5.0 seconds into the clips and ended before their final frames, motivating boundary anchors. Anchors protect the ends, not every brief overlay in between. Scene cuts and perceptual grouping are not semantic text detection or exhaustive viewing. Sharpness-aware selection is a separate interval/spot-capture feature; do not claim it improved scene selection. Keep smart crop off for reels and do not claim Hebrew OCR coverage from the local language packs.
+
+Treat external JSON as an interchange contract, not our canonical evidence or a trusted success signal. The adapter must:
+
+- Require successful process completion and the expected completed operation artifacts; reject partial/failed output even when images or audio exist.
+- Accept only explicitly supported artifact/schema versions and bounded JSON/image counts and sizes. Validate source identity, actual effective settings, finite ordered in-range times, unique external IDs, readable images, and contained non-linked paths before publication.
+- Normalize timestamps to our probed decoded-video clock, retain backend IDs and frame metadata in a versioned private sidecar, and assign stable application evidence IDs. Never invent missing times or substitute the requested time for an unknown actual time.
+- Retain original Zakira JSON/images plus a validated ID/artifact mapping. Perceptual hashes, groups, sharpness, requested times, crop/original references, and warnings remain provenance, not proof of accurate OCR or continuous coverage.
+- Publish our ordinary `FrameEvidence` only after the combined scene/anchor operation passes validation. A later anchor failure must not publish the earlier scene subset as success.
+
+Do not silently invoke the old sampler or a cloud provider when Zakira fails. Record a bounded actionable stage error. Extend owned process-tree cancellation to Zakira and its FFmpeg/ffprobe children; its internal per-process timeouts alone do not enforce our whole-run deadline. Track staged copies as owned temporary media; retain canonical frames and external provenance for inspection/reinterpretation and preserve all user-supplied files. External debug payloads must not become controller context or ordinary traces.
+
+**Installation and feasibility evidence (2026-12-09):** `.tools\zakira\bin\zakira-replay.exe` is the published 0.17.2 package. `.tools\zakira\source` is an unmodified checkout of 0.17.4 at `8f8e3ab45299bc178f41b75c974c8d2d9ca0fa63`, not the installed executable. Package 0.17.4 was unavailable from reachable feeds; a source publish was stopped without producing a usable build. Published 0.17.2 failed scene extraction with the application's FFmpeg 9.0.2 because it uses the removed `-vsync` option. An isolated official FFmpeg/ffprobe 8.0.1 bundle under `.tools\zakira\media` resolved that failure without changing the application's existing FFmpeg. Upstream 0.17.3+ contains the `-fps_mode` fix, but a future package upgrade still requires compatibility verification.
+
+All three user-supplied Instagram URLs anonymously downloaded video with audio; separate local scene runs completed with 3, 8, and 23 verified JPEGs and retained manifests/evidence JSON. One fresh URL-to-audio-and-scene-frames run also completed after the dependency adjustment. These smoke runs used no login, cookies, transcription, OCR, vision, interpretation, or paid resolver. No native captions were advertised through the tested route. This does not establish sustained anonymous access, authenticated Playwright behavior, Facebook support, Hebrew accuracy, or that a paid downloader is redundant.
+
+Private outputs and URLs remain in ignored `.tools\zakira`; tracked planning contains only aggregate findings. URL runs could complete with unknown duration, so production intake must continue using our local probe and strict duration bounds. Browser frames would not independently establish complete audio acquisition. Saved browser authentication also does not automatically authenticate the separate yt-dlp path.
+
+For manual reuse of the installed tool, run from the project root:
+
+```powershell
+$env:ZAKIRA_REPLAY_CONFIG_PATH = Join-Path $PWD '.tools\zakira\config.json'
+$env:ZAKIRA_REPLAY_RUNS_DIRECTORY = Join-Path $PWD '.tools\zakira\runs'
+& '.\.tools\zakira\bin\zakira-replay.exe' version
+```
+
+These settings are process-local. They select private project configuration, not an installed application adapter. Keep installation/configuration outside model authority; do not commit run artifacts, signed URLs, or authentication state.
+
+Alternative: connect the entire Zakira MCP surface or replace our recognizer/evidence schema. Rejected because the initial need is local framing, not new acquisition/model authority or a Hebrew-model migration. JSON provenance and a narrow CLI adapter provide reuse without relaxing our validation boundary.
 
 ## Risks / Trade-offs
 
@@ -152,13 +195,16 @@ Live invocations display per-run limits, maximum admitted top-level SDK requests
 - The earlier extraction change is still active -> keep shared changes narrow, preserve defaults, and reconcile landed mode support rather than implementing a second version.
 - Twelve reels are small and previously used -> freeze expectations and splits, label retrospective holdouts, and avoid broad accuracy claims.
 - SDK custom-tool semantics might differ from current documentation -> verify the pinned build before remote work and stop rather than broadening permissions.
+- External-tool and FFmpeg versions can be incompatible -> pin and verify the actual pair, record executable identities, and do not mistake source checkout version for installed version.
+- Scene-only selection misses boundaries and brief overlays -> include approved boundary anchors, fail on frame-budget overflow, disclose remaining coverage limits, and assess visual-name recall separately.
+- Changing backend and orchestration together confounds quality claims -> run separate controlled framing and matched-backend orchestration comparisons.
 
 ## Migration Plan
 
 1. Implement typed contracts, host context, synthetic tests, and an isolated controller factory; no default changes or live calls.
-2. Wire shared stage functions, idempotent dispatch, evidence persistence, and cleanup, then add the opt-in CLI.
+2. Keep completed original-backend work as history. Add the Zakira CLI adapter, verified frame import, scene-plus-boundary policy, backend-aware cache/state, cancellation, and cleanup before claiming the revised visual tool is implemented.
 3. Keep all existing tests passing and verify a local synthetic extraction/recovery lifecycle with mocked provider responses.
-4. Prepare the private dataset and freeze the comparison configuration; run deliberately bounded live checks only on explicit invocation.
+4. Add the opt-in CLI, prepare the private dataset, and freeze separate framing and matched-backend orchestration comparisons; run deliberately bounded live checks only on explicit invocation.
 5. Present comparison evidence. Any default switch or baseline removal is a separate user decision and change.
 
 Rollback is to stop using `agent-extract`; existing commands and supported saved bundles remain usable. Do not delete historical evidence or attempts.

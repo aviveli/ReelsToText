@@ -29,6 +29,10 @@ The system SHALL validate local input, supplied auxiliary files, settings, and p
 - **THEN** the request is denied without extracting or transmitting frames
 - **AND** the denial is retained and visual-only content remains explicitly unanalysed
 
+#### Scenario: An acquisition experiment succeeds
+- **WHEN** a separately authorized URL experiment downloads a playable video
+- **THEN** production agent intake still requires a validated local video and does not gain URL, cookie, or browser-login authority
+
 ### Requirement: Closed tool authority
 The agent SHALL have access only to the explicitly registered application tools for its run. Shell, arbitrary file access, external research, downloads, inherited instructions, plugins, skills, agents, and unrelated tools MUST remain unavailable. Runtime verification MUST fail closed if unexpected authority is exposed.
 
@@ -39,6 +43,21 @@ The agent SHALL have access only to the explicitly registered application tools 
 #### Scenario: Runtime exposes an extra tool
 - **WHEN** session verification detects a tool or inherited context outside the configured allowlist
 - **THEN** execution stops before evidence is submitted for agent processing
+
+### Requirement: Host-bound external frame execution
+An external frame backend SHALL execute only through the existing authorized visual tool under host-bound executable, configuration, local-input, and output identities. It MUST NOT expose a general shell or additional model tools, acquire URLs, load browser sessions, read unrelated sidecars, or invoke speech/OCR/vision providers.
+
+#### Scenario: Frame backend supports broader operations
+- **WHEN** the installed backend also offers acquisition, authentication, model services, or an MCP server
+- **THEN** those capabilities remain unavailable to the controller and are not activated by local frame collection
+
+#### Scenario: Unrelated subtitle exists beside the supplied video
+- **WHEN** the frame backend discovers sidecar files automatically
+- **THEN** its input workspace contains only the authorized staged video and no unrelated neighboring files become evidence
+
+#### Scenario: Frame dependency pair is incompatible
+- **WHEN** the configured frame executable or media tooling cannot perform the required local operation
+- **THEN** preflight reports the incompatibility before a controller model request instead of downloading or switching dependencies automatically
 
 ### Requirement: Bounded execution
 The system SHALL enforce finite configurable tool-invocation, interpretation-call, per-stage, and whole-run limits outside model instructions. Rejected calls and cache hits MUST count toward the invocation limit. Deadline or budget exhaustion MUST stop new work and terminate outstanding owned work without a success-shaped fallback.
@@ -51,6 +70,11 @@ The system SHALL enforce finite configurable tool-invocation, interpretation-cal
 - **WHEN** the run deadline expires while a transcription worker is active
 - **THEN** the owned worker is terminated through bounded cancellation
 - **AND** the run retains failure diagnostics and does not start interpretation or success cleanup
+
+#### Scenario: Deadline expires during external frame collection
+- **WHEN** a frame operation reaches its stage or remaining whole-run deadline
+- **THEN** the host terminates the owned backend and media subprocess tree within bounded shutdown
+- **AND** it preserves an explicit failed operation rather than publishing an earlier scene subset without its required anchors
 
 ### Requirement: Enforced evidence prerequisites
 The system SHALL finish subtitle discovery before authorizing local recognition. Valid supplied evidence MUST NOT be silently omitted. Selected-stage failures MUST remain failures, not absence. Unverified caption quality MUST NOT justify skipping recognition when audio exists; omitted optional evidence MUST have an inspectable scope reason.
@@ -76,6 +100,10 @@ The host SHALL accept success only from a validated, durably saved interpretatio
 - **THEN** the host publishes that saved reply and records extraction success independently of later controller shutdown issues
 - **AND** only explicitly owned temporary media is eligible for cleanup
 
+#### Scenario: External frame operation staged a video copy
+- **WHEN** post-success cleanup processes registered temporary media
+- **THEN** only the owned staged copy is eligible for deletion, while supplied video, retained frames, and external provenance remain protected
+
 ### Requirement: Inspectable agent trace
 The system SHALL retain agent settings, model/profile identity, scope, tool requests and outcomes, cache hits, durations, termination reason, and available usage in the run directory. Records MUST exclude credentials, raw provider diagnostics, and private model reasoning. Retention and remote transmission MUST be disclosed before model execution.
 
@@ -87,3 +115,8 @@ The system SHALL retain agent settings, model/profile identity, scope, tool requ
 #### Scenario: Tool argument validation fails
 - **WHEN** a tool request contains invalid arguments
 - **THEN** the trace records a bounded validation outcome without logging unbounded raw arguments or secrets
+
+#### Scenario: External frame collection completes
+- **WHEN** validated external frames are retained
+- **THEN** private run metadata records backend executable identity/version, media-tool versions, effective policy, artifact mapping, timings, and coverage warnings
+- **AND** raw backend diagnostics and authentication data are not added to model context or ordinary tool traces
