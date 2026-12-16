@@ -16,8 +16,9 @@ Keep the explanation understandable without reading the implementation:
 - **Checkpoint:** completed subtasks, overall change progress at that checkpoint,
   and the next unfinished area.
 
-Preserve the historical `task1.md` through `task4.md` summaries in this directory.
-For new changes, use `<change-name>\task<N>.md` so task numbering does not
+The historical `task1.md` through `task4.md` summaries are under
+`uploaded-video-recommendations\`; preserve their contents as historical checkpoints.
+Use `<change-name>\task<N>.md` for each change so task numbering does not
 overwrite summaries from another change. Update an existing summary when its
 group gains completed subtasks; do not silently rewrite historical results.
 

@@ -11,7 +11,7 @@ This is not yet a working agent-based video extraction command. The real media
 handlers, retained agent metadata, CLI integration, and 12-reel comparison are
 later tasks. The existing deterministic extraction flow remains unchanged.
 
-This summary is separate from `task-summaries\task1.md`, which describes the
+This summary is separate from `task-summaries\uploaded-video-recommendations\task1.md`, which describes the
 earlier `uploaded-video-recommendations` change.
 
 ## Architecture: what changed and why
