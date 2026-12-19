@@ -1,5 +1,31 @@
 # Task 4: Media Lifecycle and Local Operation
 
+## Current checkpoint (2026-12-19)
+
+OpenSpec marks **4.1 through 4.3 complete**. The original 4.1-4.2 account and
+its recorded test results remain below.
+
+- **4.1:** Full multimodal extraction creates a temporary video-only copy for
+  Zakira. Successful extraction can clean up that registered copy and owned
+  audio. Cleanup preserves original inputs, retained evidence, and earlier
+  attempts. Targeted and text-only extraction read the original video directly.
+- **4.2:** The [README](../../README.md#extraction-and-re-interpretation) reflects
+  the current setup, retention and cleanup behavior, and remote data disclosure.
+- **4.3:** The README documents default targeted extraction, explicit text-only
+  and full Zakira modes, and retained-evidence reinterpretation. The CLI uses
+  the effective scope for its pre-request disclosure, including when no override
+  is supplied. Targeted and text-only reinterpretation send no images.
+
+`--source-url` records provenance. Only `--lookup-subtitles` explicitly
+requests online subtitle lookup. This version records `unsupported` without
+making a lookup request, then checks local tracks.
+
+The updated smoke test covers all three scopes with real local media and mocked
+provider responses. It verifies cleanup and reinterprets a relocated bundle
+after the original inputs are removed. See [Task 5](task5.md) for acceptance.
+
+## Historical checkpoint: 4.1 and 4.2
+
 ## What we completed
 
 Steps **4.1 and 4.2 are complete**: successful extraction now cleans up explicitly
