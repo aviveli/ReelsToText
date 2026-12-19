@@ -83,17 +83,34 @@ The system SHALL retain usable supported embedded, supplied, or explicitly retri
 - **AND** text-supported processing can use speech and descriptions while disclosing unanalysed visual content
 
 ### Requirement: Visual coverage independent of speech
-In an explicitly selected multimodal run, the system SHALL collect timestamped frames across the timeline, including silent sections, under a documented policy and finite count limit. It MUST disclose that sampling can miss brief content. Text-supported MVP runs SHALL NOT require frame collection and MUST disclose that visual-only information was not analysed.
+Full multimodal runs SHALL collect scene frames and first/last decoded-frame anchors independently of speech. The set MUST fit within 40 frames, including anchors. The system MUST disclose that scene sampling can miss brief content. Text-only runs MUST NOT collect frames.
 
 #### Scenario: Silent section includes a place name
 - **WHEN** a multimodal video run includes a silent section within the sampling coverage
 - **THEN** frame selection does not exclude that section because no speech was detected
 - **AND** selected frames retain timestamps and stable evidence identifiers
 
+#### Scenario: Full scene collection exceeds its cap
+- **WHEN** scene detection reaches its limit or scenes and anchors exceed the frame cap
+- **THEN** collection reports a framing error without silently truncating or switching to intervals
+
 #### Scenario: Text-supported video has only visual recommendations
 - **WHEN** text-supported mode receives no usable recommendation text but the video may contain visual-only recommendations
 - **THEN** no visual names or details are invented
 - **AND** the run discloses its text-only coverage rather than claiming the whole video contains no recommendations
+
+### Requirement: Targeted visual collection
+In targeted mode, the system SHALL collect frames only within bounded windows around accepted timed text cues. It MUST collect no frames if no cue qualifies. It SHALL retain the attempted question, cue, outcome, and selected frame identifiers and decoded timestamps. It MUST NOT substitute full-video sampling.
+
+#### Scenario: A spoken instruction points to an unspecified sign
+- **WHEN** a timed speech cue leaves the direction unresolved and qualifies for visual lookup
+- **THEN** the system collects one bounded batch near the cue and retains actual decoded timestamps
+- **AND** a requested seek time is not treated as the actual frame time
+
+#### Scenario: The visual pass cannot finish
+- **WHEN** targeted collection fails or reaches its budget
+- **THEN** the outcome is recorded separately from a completed search with no match
+- **AND** the system does not start another pass
 
 ### Requirement: Separate optional post-description evidence
 The system SHALL accept an optional local UTF-8 post/reel description (BOM allowed; at most 64 KiB) as separate untimed evidence associated with the video by the user. It MUST retain the text, a stable identifier, supplied-file path/SHA-256 identity, and optional source URL. It MUST NOT fabricate video timestamps, silently truncate input, or present the text as verified live-post content.
@@ -118,7 +135,7 @@ The system SHALL accept an optional local UTF-8 post/reel description (BOM allow
 - **THEN** those URLs remain text evidence and do not trigger acquisition requests
 
 ### Requirement: Inspectable evidence bundle
-The system SHALL retain source identity, duration, collected speech/subtitles, descriptions and provenance, evidence identifiers, subtitle-discovery outcomes, routing reasons, and the chosen evidence scope. Frames SHALL be retained when collected in multimodal mode. Source URLs MUST remain provenance-only unless a separate subtitle-lookup request authorizes retrieval.
+The system SHALL retain source identity, duration, collected text, provenance, evidence identifiers, lookup outcomes, routing reasons, and evidence scope. It SHALL retain collected frames and capture provenance. Source URLs MUST remain provenance-only unless a separate subtitle-lookup request authorizes retrieval.
 
 #### Scenario: Evidence is collected successfully
 - **WHEN** evidence collection completes

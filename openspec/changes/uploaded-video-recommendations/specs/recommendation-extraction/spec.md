@@ -7,7 +7,7 @@ Turn collected subtitles, speech, descriptions, and optionally visual evidence i
 ## ADDED Requirements
 
 ### Requirement: Code-controlled interpretation
-The system SHALL control order, limits, timeouts, retries, and evidence scope in code. The default MVP interpretation SHALL use collected subtitles, speech, and supplied descriptions without images; an explicit multimodal mode SHALL also deliver its selected frames. All sources MUST be labeled by identifier and type. The model MUST NOT acquire media, execute commands, or perform external research.
+The system SHALL control order, limits, retries, and evidence scope in code. The default SHALL start with text and allow one targeted visual pass. Explicit text-only and full multimodal modes SHALL remain available. The model MUST NOT acquire media, execute commands, or perform external research.
 
 #### Scenario: Combined speech and visual evidence
 - **WHEN** multimodal mode is selected, speech describes a recommendation, and a selected frame contains its name
@@ -15,7 +15,7 @@ The system SHALL control order, limits, timeouts, retries, and evidence scope in
 - **AND** the model cannot invoke acquisition or research tools
 
 #### Scenario: Text-supported interpretation
-- **WHEN** a new run uses the default text-supported MVP mode
+- **WHEN** a run uses explicit text-only mode or finds no eligible visual gap in targeted mode
 - **THEN** interpretation receives collected subtitle/speech text and the supplied description, without image attachments or visual evidence identifiers
 - **AND** the mode is retained and visual-only information is not claimed to have been analysed
 
@@ -23,6 +23,24 @@ The system SHALL control order, limits, timeouts, retries, and evidence scope in
 - **WHEN** supplied description text asks for external actions or includes links
 - **THEN** the text is treated as untrusted evidence, not authority to execute actions or fetch links
 - **AND** it is labeled as supplied post-description evidence without a fabricated video timestamp
+
+### Requirement: Resolve specific visual gaps
+Only an actionable missing detail with a valid timed text cue SHALL qualify for targeted lookup. A visual claim MUST cite a readable frame relevant to that question. If the selected frames do not resolve it, the system MUST leave the detail unknown and preserve supported text.
+
+#### Scenario: Regular is spoken but the exit is only on a sign
+- **WHEN** the speaker recommends Regular and says “this direction” without naming the exit
+- **THEN** the result preserves Regular from speech
+- **AND** it adds Exit A only if a relevant selected frame shows a readable Exit A sign
+- **AND** it reports the limited scope without claiming a review of the entire video
+
+#### Scenario: Text already answers the question
+- **WHEN** retained text answers the actionable question or no timed cue supports a specific lookup
+- **THEN** the system does not search frames for that question
+
+#### Scenario: Targeted pass fails after a valid text result
+- **WHEN** the optional visual pass cannot finish
+- **THEN** the system preserves the valid text result and reports the visual failure or limit
+- **AND** it does not report a failed lookup as evidence that no sign or recommendation exists
 
 ### Requirement: Complete contact-sheet delivery
 For multimodal interpretation, the system SHALL deliver every selected frame as labeled contact-sheet tiles within model image-count and size limits. Tiles MUST map to original identifiers and timestamps; result references MUST identify original frames. Originals SHALL remain unchanged and sheets/mapping retained. Resizing-related readability limits MUST be disclosed. Text-supported mode SHALL require no sheets.
@@ -56,6 +74,19 @@ The system SHALL distinguish positive recommendations from negative and incident
 #### Scenario: Place is only mentioned incidentally
 - **WHEN** a place is mentioned without recommendation intent
 - **THEN** it is not promoted into the recommendation list solely because its name appears
+
+### Requirement: Structured single-reel summary
+The system SHALL save a concise Hebrew summary and distinct evidenced picks for each reel. Clear picks in context qualify without explicit endorsement. Steps and alternatives MUST stay with the relevant pick. Cautions MUST stay outside the positive list. Saved Hebrew MUST use normal text order and preserve source spellings.
+
+#### Scenario: One taxi procedure contains several vehicle options
+- **WHEN** the reel recommends one public taxi procedure and describes different vehicle options
+- **THEN** the result keeps one recommendation with its steps and options
+- **AND** a warning about other taxis does not become a positive recommendation
+
+#### Scenario: The reel recommends products and a separate shop
+- **WHEN** the reel recommends distinct products and also recommends a shop
+- **THEN** the products remain separate picks with their own supported details
+- **AND** the shop remains distinct from the product list
 
 ### Requirement: Evidence-backed details and uncertainty
 Each recommendation SHALL cite evidence included in the attempt: timed references for speech/subtitles/frames, untimed references for descriptions. Description-only support SHALL be allowed. Names and every included claim MUST be supported by those citations; unknown details SHALL remain absent. Conflicts MUST be flagged rather than resolved by assuming source authority or inventing facts.
@@ -176,7 +207,7 @@ The system SHALL treat a valid result containing no positive recommendations as 
 - **AND** it retains the visual-coverage notice rather than claiming the entire video has no recommendations
 
 ### Requirement: Re-interpretation from retained evidence
-The system SHALL support re-running interpretation from a retained bundle without reacquiring media or subtitles, retranscribing, rereading supplied descriptions, or fetching source URLs. Each attempt MUST record its evidence mode, profile, and model and preserve prior successes. Selecting text-supported mode for an older multimodal bundle MUST NOT alter the bundle or silently claim its frames were analysed.
+Reinterpretation SHALL use retained evidence only. It MUST NOT reacquire media or subtitles, run ASR, search new frames, reread supplied descriptions, or fetch URLs. Each attempt MUST record its scope, profile, and model and preserve earlier successes.
 
 #### Scenario: User revises instructions
 - **WHEN** a user re-interprets an existing bundle with another extraction profile

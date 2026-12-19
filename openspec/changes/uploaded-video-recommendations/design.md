@@ -4,7 +4,7 @@
 
 See `proposal.md` for motivation and change scope. The local Windows application now has evidence/result contracts, subtitle parsing, local ASR, multimodal interpretation, tests, and retained-bundle tooling. The user approved a subtitle-first, text-supported MVP direction on 2026-12-08 after the modality screen below.
 
-This revision plans the next implementation; it does not change current code. Current runs still transcribe audio and send retained frames. The two capability deltas define the new target, while historical experiments remain evidence rather than acceptance.
+The December 19 revision supersedes the planned text-only default. [ADR 0001](../../../ADR-0001-deterministic-pipeline-over-agentic-orchestration.md) keeps Python in control. Its comparison held Zakira fixed and did not test targeted lookup. Production still uses interval frames. Leave `agent-extract` opt-in.
 
 ## Goals / Non-Goals
 
@@ -19,14 +19,14 @@ This revision plans the next implementation; it does not change current code. Cu
 **Non-Goals:**
 - Framework-driven agents, external research, automatic business verification, or autonomous tool execution.
 - A job server, trip database, full-video downloader, custom caption scraper, login/cookie integration, or provider-independent plugin ecosystem.
-- OCR, automatic visual fallback, or a new interpretation/research agent for finding subtitles.
+- OCR, automatic full-video fallback, or a research agent for finding subtitles.
 - Guaranteed identification of every brief visual name or perfect multilingual transcription.
 
 ## Decisions
 
 ### 1. A Python package with a local CLI
 
-Use the existing small package with intake/probing, evidence extraction, interpretation, validation, and rendering modules. Preserve video, subtitle, description, provenance-URL, output-directory, and profile inputs. Plan an explicit evidence-mode selection: new extraction defaults to text-supported MVP; multimodal processing remains selectable.
+Use the existing intake, evidence, interpretation, validation, and rendering modules. Preserve their inputs. Default new extraction to targeted visual lookup. Keep explicit text-only and full multimodal modes.
 
 Downloadable-caption lookup requires a separate explicit request identifying the intended source. Do not change the existing provenance-only meaning of `--source-url`, follow description links, or imply that passing a local MP4 permits arbitrary network access. Reinterpretation uses the retained mode by default; an older bundle without mode metadata keeps its historical multimodal meaning unless the user explicitly selects text-only.
 
@@ -52,9 +52,9 @@ Probe input --> Prepare run workspace --> Extract evidence
 
 Probe duration before model calls; accept 0 < duration <= 180 seconds without truncation. Invoke FFmpeg/ffprobe without shell interpolation, using checked exit codes and bounded subprocess execution. Execute one video per CLI invocation initially.
 
-Use explicit failed-stage reports, not broad exception swallowing. Proposed defaults: 120 seconds per media subprocess, 20 minutes for local transcription, and three minutes per interpretation call; expose these as configuration rather than promising interactive speed. Permit at most one retry for transient interpretation transport failures, not invalid structured results. Do not silently drop an audio-bearing transcription failure.
+Report failed stages explicitly. Proposed timeouts are 120 seconds per media subprocess, 20 minutes for local transcription, and three minutes per interpretation call. Any transport retry must fit the mode's request limit. Do not retry invalid structured results or silently drop a transcription failure.
 
-The evidence stage now targets this order: validate supplied inputs; discover supplied/embedded and explicitly requested downloadable subtitles; decide ASR fallback/supplement; assemble text with the supplied description; optionally collect frames for multimodal mode. Persist discovery and routing outcomes before interpretation. Subtitle lookup is a real preceding stage, not a check performed after ASR.
+Validate the inputs and discover subtitles before ASR. Assemble the retained text with the supplied description. Run the scope-specific sequence in decision 5. Persist discovery and routing outcomes before interpretation.
 
 ### 3. Subtitle-first discovery, supplementary ASR, and optional visuals
 
@@ -78,7 +78,7 @@ The evaluated implementation enables local word alignment even when retaining th
 
 Reuse supported text-track and SRT/WebVTT parsing. Retain the supplied and first supported embedded track with their identities; add retrieved cues only when the supported route and source association are known. Do not infer track availability from burned-in words. Duplicate facts or conflicting caption/ASR wording must not become duplicate recommendations or silently overwritten evidence.
 
-Text-supported runs do not require frame extraction or OCR and must disclose that visual-only information is unanalysed. For explicit multimodal runs, preserve five-second/40-frame sampling, beginning/end and silent-section coverage, actual timestamps, and retained original images. Uniform sampling can miss fleeting names. Dedicated OCR, adaptive sampling, and automatic visual fallback remain deferred.
+Text-only runs do not invoke framing. Full multimodal runs use the existing host-bound Zakira scene collector and exact first/last decoded anchors. Preserve actual timestamps, retained originals, backend provenance, and the 40-frame cap including anchors. Fail explicitly on an invalid capture or overflow. Do not fall back to intervals. Scene sampling can miss brief overlays. Leave the standalone interval diagnostic available, but do not use it for new extraction.
 
 Accept a supplied post/reel description as a separate optional UTF-8 text file, with an optional UTF-8 BOM and a maximum input size of 64 KiB. Omission is valid absent evidence. An explicitly supplied unreadable, invalid-encoding, empty/whitespace-only, or oversized file produces a description-stage error before interpretation; do not silently truncate or ignore it. Keep the text separate from speech and subtitle cues: it has no video-relative timestamp. Record the supplied file's path and SHA-256 identity plus the optional source URL. Association with the video is user-supplied, not independently verified; neither that URL nor links inside the description are fetched by the application.
 
@@ -88,7 +88,7 @@ Each run gets its own directory, separate from the user input. A versioned manif
 
 Introduce version-2 evidence/result contracts for a distinct post-description evidence kind and timed versus untimed citations. Speech, subtitle, and frame citations require valid video-relative timestamps. Description citations identify the retained description without a video timestamp; assigning a numeric timestamp to one is invalid, as is omitting a required timed citation's timestamp. Preserve support for reading valid version-1 bundles/results with their original timed-only semantics; reject unknown versions and do not rewrite saved files as a side effect of reading them.
 
-Each interpretation attempt saves validated structured results and a UTF-8 Hebrew text reply separately, recording the model and extraction-profile snapshot. Results contain nullable names, concise descriptions, optional evidenced details, uncertainty notes, and references to evidence identifiers. Recommendations may be supported only by the supplied description. Reinterpretation uses retained descriptions alongside other evidence and creates a new attempt without replacing a prior success.
+Each attempt saves validated structured results and a UTF-8 Hebrew reply. Record the model and profile. Save a concise per-reel summary and distinct picks with cited claims. Group steps and options under the relevant pick. Place cautions outside the positive list. Allow unnamed and description-only picks. If the contract needs a new version, read versions 1 and 2 unchanged. Reinterpretation uses only retained evidence and creates a separate attempt.
 
 Retain mode, discovery status, selected track provenance, fallback/supplement reasons, and attempt-visible evidence scope in additive run/attempt metadata or a versioned sidecar. Do not add a new evidence kind merely for lookup diagnostics, expose credentials/signed download URLs in reports, or change the meaning of existing version-1/2 files. Reinterpretation never performs fresh subtitle lookup; it uses only retained sources.
 
@@ -96,9 +96,15 @@ Write complete outputs through temporary files and atomic replacement, and mark 
 
 ### 5. A narrow scope-aware boundary, retaining Copilot SDK
 
-Send the collected subtitle cues, supplementary/fallback transcript, and supplied description in one text-supported interpretation request. Captions are considered first as an input source, not automatically treated as truth over conflicting speech. Label provenance and identifiers; timestamps belong only to timed evidence. Preserve configurable travel/restaurant profiles and invariant classification, uncertainty, attribution, grounding, and Hebrew-output rules.
+In targeted mode, first request a draft result and structured visual gap candidates from the retained text. Require a specific actionable question and a cited timed speech or subtitle cue. Reject generic searches, unsupported timestamps, and details already answered in text. An untimed description can answer a question but cannot locate a frame. If no candidate qualifies, save the validated text result without framing.
 
-For text-only interpretation of an older multimodal bundle, construct a separate evidence view: exclude frames, frame mappings, and image attachments without mutating retained originals. Validate citations against that view, not against excluded evidence still present on disk. Record the chosen mode and exclusions. No second interpretation/verifier or automatic visual rescue is introduced.
+Python chooses and bounds a single batch of windows around accepted cues. Allow a short lead and lag because visuals can precede or follow the words. Verify a Zakira targeted capture route against actual decoded timestamps. Zakira spot capture has reported requested seek times. If that route cannot verify actual times, use bounded host decoding for targeted windows only. Full multimodal still uses Zakira scenes and decoded anchors.
+
+Use at most one additional interpretation request for the accepted questions and their selected frames. Give the model no collector, shell, or network tools. Merge only supported answers into the validated draft. Track requested and decoded times, evidence IDs, attempted questions, and outcomes. If a frame is unreadable or irrelevant, leave the detail unknown. Distinguish no match from an execution failure or budget limit. Retain the valid text result with an explicit visual limitation if the optional pass cannot finish. Never trigger full sampling from this path.
+
+Set finite host limits for candidates, window sizes, frame counts, runtime, and requests. Enforce them before work starts and disclose them before remote submission. Candidates and extracted text cannot expand the budget or trigger another pass. Explicit text-only and full multimodal use one interpretation request each.
+
+For text-only interpretation, exclude images, frame identifiers, and mappings without changing retained originals. Validate citations against the attempt's evidence view. Reinterpretation never runs a new visual search.
 
 In explicit multimodal mode, deliver all selected frames through labeled contact sheets alongside the text in that single request. Each tile must show its original frame evidence identifier and actual video-relative timestamp. Retain original frames and attempt contact sheets/mappings. Result references identify original frames, not invented sheet-level evidence.
 
@@ -185,7 +191,7 @@ The user's input video, supplied subtitle file, and supplied description file ar
 
 If a run fails, report the failed stage and remaining temporary-data location for deliberate inspection/deletion. If cleanup fails after success, report extraction success and cleanup failure separately. Retained evidence has no automatic expiry in this slice; document manual deletion and the fact that transcripts/frames can contain personal content.
 
-Local speech recognition does not make the pipeline offline. Text-supported interpretation sends selected text, including supplied descriptions, to Copilot; multimodal mode also sends images. Explain that boundary before the first interpretation call. Explicit online subtitle lookup contacts the chosen supported source separately and must be disclosed. Use normal credential storage; never place tokens, provider credentials, or signed retrieval URLs in bundles or logs.
+Local speech recognition does not make the pipeline offline. Copilot receives selected text, including supplied descriptions. Targeted and full multimodal modes can also send images. Disclose eligible data and limits before the first interpretation call. Disclose separately authorized online subtitle lookup. Keep credentials and signed retrieval URLs out of bundles and logs.
 
 ## Risks / Trade-offs
 
@@ -194,7 +200,7 @@ Local speech recognition does not make the pipeline offline. Text-supported inte
 - Text-supported mode cannot recover visual-only names --> State that limitation; preserve opt-in multimodal processing rather than inventing coverage.
 - Subtitle downloads may be unsupported --> Verify genuine cues first, record unsupported lookup honestly, and retain local discovery/ASR fallback rather than blocking delivery on a scraper.
 - Parseable subtitles may omit or mistranscribe speech --> Preserve provenance and unknown coverage; supplement with local ASR rather than assuming completeness.
-- Uniform sampling in multimodal mode may miss brief names --> Evaluate silent/text-led reels and disclose coverage limits.
+- Scene sampling can miss brief names. Targeted lookup can miss visual facts with no timed text cue. Report these scope limits.
 - Contact-sheet resizing may obscure small names --> Preserve original frames, label every tile, and evaluate English/Hebrew legibility at maximum density; flag uncertainty rather than invent unreadable names.
 - Model output may be plausible but unsupported --> Require evidence references and manual real-video acceptance, not schema-only confidence.
 - Local bundles grow and may contain sensitive content --> Delete temporary media after success, disclose retained content, and document manual bundle deletion.
@@ -203,9 +209,9 @@ Local speech recognition does not make the pipeline offline. Text-supported inte
 
 ## Migration Plan
 
-The foundation already reads version-1 and version-2 data. Preserve that compatibility and all saved files. Implement subtitle support verification/discovery before ASR routing, then explicit text-supported scope, grounding fixes, output disclosure, and acceptance checks. New extractions target the text-supported default; existing bundles lacking mode metadata keep legacy multimodal reinterpretation unless the user explicitly chooses otherwise.
+Preserve version-1 and version-2 reads and all saved files. Implement subtitle discovery before ASR. Define the output and evidence scopes before targeted lookup. Existing bundles without mode metadata keep legacy multimodal reinterpretation unless the user selects another scope.
 
-Add mode/lookup metadata without silently rewriting evidence contracts. Existing multimodal collection/contact-sheet behavior remains available and covered by regression tests. Document the default-mode change before rollout. Rollback selects the existing multimodal path or stops using the new flow; it does not delete user media, captions, descriptions, or prior attempts.
+Add mode and lookup metadata without rewriting saved bundles. Preserve complete contact-sheet delivery. Document the default and explicit overrides before rollout.
 
 Follow-on changes introduce Telegram uploads with file-limit checks, saved trip lists and text export, then Instagram acquisition/fallback. Evaluate cloud hosting only after the local tool is useful.
 
@@ -216,19 +222,9 @@ Follow-on changes introduce Telegram uploads with file-limit checks, saved trip 
 
 These tune the chosen boundaries and do not authorize a paid provider or expand the slice.
 
-### Future discussion: hybrid frame sampling
+### Historical MVP decision: subtitle-first text extraction (2026-12-08)
 
-Keep the five-second/40-frame baseline for the current slice. Revisit adaptive selection once transcription and the initial end-to-end flow are available, using real-reel quality evaluation to identify information missed between samples. This is an open follow-up, not an approved architecture decision or a new acceptance requirement.
-
-- Consider combining uniform timeline coverage with candidates around meaningful transcript timestamps, such as place/product mentions or location cues. Account for visuals appearing before or after the spoken reference.
-- Transcript cues alone cannot find silently displayed maps or names. Consider scene/text-change signals while preserving first/last-frame and silent-section coverage.
-- Deduplicate near-identical images and rank candidates within an explicit budget. A typical three-minute video already yields about 37 frames, leaving only three slots under the current cap. Rebalancing baseline/adaptive slots versus raising the cap remains undecided.
-- Compare recovered information, runtime, retained image volume, contact-sheet legibility, and observed model usage against the baseline. Frame count alone does not determine interpretation cost.
-- These comparisons require an available original video; retained bundles cannot recover unsampled frames. Do not change the existing cleanup policy.
-
-Present the sampling strategy and budget tradeoffs to the user for a decision before implementing an adaptive approach.
-
-### Approved MVP direction: subtitle-first text extraction (2026-12-08; not implemented)
+Subtitle-first routing still applies. Decision 5 supersedes the text-only default and the earlier exclusion of targeted visual lookup.
 
 For the requested one-to-two-week first-version target, the user approved a smaller text-supported flow and explicitly prioritized subtitle-file discovery before speech recognition. Use usable captions with the supplied description, then ASR for fallback or supplementary coverage; both sources can contribute. **Caption discovery comes first, but finding captions is never an eligibility requirement.** Automatic, translated, or incomplete captions are not inherently more accurate.
 
@@ -237,8 +233,8 @@ For the requested one-to-two-week first-version target, the user approved a smal
 **Boundaries:**
 - Verify supported caption retrieval first and execute bounded discovery before ASR. Keep online lookup best-effort; no custom Instagram scraper or blocked delivery while waiting for unsupported access. Descriptions are not dialogue subtitles, and burned-in words are not proof of a separate file.
 - Apply the validity/provenance and conservative supplementary-ASR policy in decision 3. Preserve explicit supplied-file errors; syntactic validity alone does not prove complete speech coverage.
-- The user accepted reduced visual coverage for the MVP, not the taxi/product omissions of available text. Keep honest omissions distinct from unsupported assertions. OCR, visual fallback and adaptive sampling remain outside this revision.
-- The proposal, both delta specs, and new tasks now target this direction. Subtitle-first routing and the production text-supported default are **not implemented** yet; earlier test or screen success does not complete their new work or acceptance.
+- The user accepted reduced visual coverage in that revision, not the taxi/product omissions of available text. Keep honest omissions distinct from unsupported assertions.
+- Earlier tests and screens do not complete the current routing or visual acceptance tasks.
 
 Private evidence: `.tools\evaluation\acceptance-20261204\text-vs-frames-20261208\subtitle-feasibility.json`. No subtitle-vs-ASR quality or transcription-time saving was measurable because no subtitle text was retrieved.
 
