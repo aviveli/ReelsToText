@@ -440,6 +440,51 @@ home private, out of source control, and separate from any run you might share o
 delete. Do not put tokens in profiles, descriptions, command arguments, or logs.
 Ignored `.tools` content is still private data, not encrypted storage.
 
+## Private paired comparison (PowerShell)
+
+Run from the checkout root. The default command checks the frozen private inventory
+and development expectations without opening SDK sessions or downloading media.
+
+```powershell
+.\.venv\Scripts\python.exe -m reels_to_text.compare --evidence-mode multimodal --limit 1
+```
+
+Only run the next example with approval to send evidence to Copilot and consume
+provider usage. Use the existing authenticated home, local multilingual speech
+model, and project-local Zakira and FFmpeg installation.
+
+```powershell
+.\.venv\Scripts\python.exe -m reels_to_text.compare --live --limit 1 --max-requests 3 `
+  --evidence-mode multimodal --copilot-home 'C:\copilot-home' `
+  --copilot-model 'YOUR-COPILOT-MODEL' --model 'YOUR-LOCAL-SPEECH-MODEL'
+```
+
+The fixed schedule uses the shared collectors, not the production frame sampler.
+Both arms use the travel profile and Hebrew speech recognition. In `multimodal`
+mode the fixed arm takes Zakira scenes and decoded boundary frames. The agent
+can skip frames. Use `text-supported` to forbid images in both arms.
+
+Each pair needs at most three top-level SDK submissions: two interpretations
+and one controller request. `--include-replay` adds up to two interpretations
+of retained evidence, timed separately. If the next arm cannot fit, it and all
+remaining arms stay unrun. The ceiling does not limit internal inference,
+tokens, or charges. Counts of `assistant.usage` events represent observed
+inference rounds. Missing metrics are null. `provider_units` records the SDK
+`cost` field without assuming currency. `nano_aiu` is a separate SDK metric.
+
+Copilot receives prompts, tool results, profile instructions, supplied text,
+recognized speech and selected images when applicable. The printed private
+directory under `.tools\evaluation\soclip-batch-20261204\comparison` contains
+the report and run artifacts. They can include source paths, text, images,
+replies and partial failures. Do not share or commit them.
+
+`--limit` selects the first 1 to 8 development cases. A successful eight-case
+batch records `candidate_sha256`. Only after review and separate approval,
+replace `--limit` with `--held-out-candidate DIGEST` for the four reserved
+cases. Budget 12 requests without replays. The first admitted reserved run
+locks the retrospective set, even if interrupted. It cannot establish unseen
+generalization. The reports do not score semantic quality or select a winner.
+
 ## Extraction and re-interpretation
 
 Complete the local speech-model setup and enable FFmpeg as described below.

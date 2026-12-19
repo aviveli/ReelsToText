@@ -174,6 +174,17 @@ def test_explicit_text_scope_excludes_frames_mapping_and_visual_citations(
     )
 
 
+def test_interpreter_budget_denial_precedes_sdk_submission(sdk, adapter, evidence_request):
+    from reels_to_text.comparison_usage import BatchBudget
+
+    budget = BatchBudget(live=True, ceiling=1)
+    adapter.before_submit = budget.admit("deterministic", False, {})
+    adapter.before_submit("interpreter", MagicMock(), "", ())
+    with pytest.raises(InterpretationError):
+        asyncio.run(adapter.interpret(evidence_request))
+    sdk.sessions[0].send_and_wait.assert_not_awaited()
+
+
 def test_agent_transport_failure_is_not_retried(sdk, tmp_path, evidence_request):
     sdk.effects = [ConnectionError("Synthetic transport loss")]
     adapter = CopilotInterpreter(

@@ -682,6 +682,7 @@ class AgentCollection:
                 self.preflight.run_directory / "attempts",
                 evidence_mode=self.preflight.settings.evidence_mode,
                 transport_retries=0,
+                before_submit=self.dispatcher.before_submit,
             )
             result = await adapter.extract_recommendations(
                 self._frozen.model_copy(deep=True),

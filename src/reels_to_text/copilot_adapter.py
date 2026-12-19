@@ -34,7 +34,12 @@ from reels_to_text.models import (
 )
 from reels_to_text.profiles import ExtractionProfile, ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError, validate_and_render
-from reels_to_text.sdk_lifecycle import abort_sdk_session, bounded_sdk_resource, sdk_response
+from reels_to_text.sdk_lifecycle import (
+    SubmissionHook,
+    abort_sdk_session,
+    bounded_sdk_resource,
+    sdk_response,
+)
 
 DEFAULT_COPILOT_MODEL = "claude-sonnet-5.5"
 _FRAME_TEXT_CONTEXT_SECONDS = 2.5
@@ -192,6 +197,7 @@ class CopilotInterpreter:
         *,
         evidence_mode: Literal["text-supported", "multimodal"] | None = None,
         transport_retries: Literal[0, 1] = 1,
+        before_submit: SubmissionHook | None = None,
     ):
         if type(transport_retries) is not int or transport_retries not in (0, 1):
             raise ValueError("Transport retries must be zero or one.")
@@ -199,6 +205,7 @@ class CopilotInterpreter:
         self.output_directory = Path(output_directory)
         self.evidence_mode = evidence_mode
         self.transport_retries = transport_retries
+        self.before_submit = before_submit
 
     async def interpret(self, request: InterpretationRequest, /) -> str:
         """Send already-prepared evidence, checking and retaining every supplied sheet."""
@@ -533,9 +540,17 @@ class CopilotInterpreter:
                             raise TimeoutError(
                                 "Interpretation deadline exceeded before submission."
                             )
+                        prompt = _prompt(request, evidence_matching=settings.evidence_matching)
+                        if self.before_submit is not None:
+                            self.before_submit(
+                                "interpreter",
+                                session,
+                                prompt,
+                                tuple(sheet.content for sheet in request.contact_sheets),
+                            )
                         response = await sdk_response(
                             session.send_and_wait(
-                                _prompt(request, evidence_matching=settings.evidence_matching),
+                                prompt,
                                 attachments=[
                                     {
                                         "type": "blob",

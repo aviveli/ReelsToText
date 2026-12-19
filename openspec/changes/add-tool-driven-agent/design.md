@@ -140,9 +140,19 @@ Add a local comparison harness, not a CI benchmark that makes paid calls. Defaul
 
 Prepare a reproducible eight-development/four-held-out split before new tuning. Record historical exposure; examples already used in earlier experiments are not genuinely unseen. If all 12 have been inspected, call the reserved four a retrospective holdout and keep unseen-data generalization unverified. Freeze expectations before candidate outputs; annotate recommendations, supported claims, uncertainty, negative/incidental mentions, and scope-dependent omissions.
 
+#### Task 5.2: Minimum single-reel output
+
+- Count explicit endorsements and clear picks from context. A named stop in a list of places worth visiting counts. A name alone does not show recommendation intent. Exclude warnings and incidental mentions from the positive list.
+- Expect details that help the reader act, such as what to order, where to go, quoted prices, booking, and timing tips. Exclude background details that do not change what the reader can do. Cite evidence for each detail. Attribute quoted prices and other creator claims to their source.
+- Score the recommendation and its name separately. If the name appears only on screen, exclude the name from text-supported scoring. If the text clearly recommends the subject, give credit for an unnamed entry that preserves the recommendation. In multimodal scope, count a missed on-screen name even if the pipeline skips frames.
+- A valid empty result means no positive recommendations were found in the evidence the pipeline analysed. It does not mean the reel has no recommendations. Record a failed run separately from an empty result.
+- Score recommendation recall, false positives, duplicates, name/detail associations, unsupported details, citation validity, uncertainty, source attribution, and Hebrew readability as separate dimensions. A duplicate does not increase recall. Count unsupported, incidental, warned-against, and out-of-scope recommendations as false positives.
+- Score each recommendation and actionable detail against its evidence source. Record source type and a valid timestamp or description reference when available. Do not invent timestamps where the source review did not retain them. Record invalid or missing citations separately from unsupported claims.
+- Rate Hebrew readability from 1 to 5. Score 1 when the text is unusable, 3 when it is understandable but needs material edits, and 5 when it is clear, natural, and correctly displayed right-to-left. Use scores 2 and 4 between these anchors.
+
 Run paired cases with the same input hashes, model/profile snapshots, local ASR settings, and explicit evidence scope. Record code revision plus dirty-diff identity when applicable. Distinguish full collection runs from reinterpretation-only tests, cold from warm cache, and controller from interpreter usage. A historical output with mismatched configuration is not the baseline.
 
-Separate two comparisons. A framing comparison holds orchestration, Hebrew speech, profile, and interpreter fixed while comparing the legacy sampler with Zakira scene-plus-boundary collection. An orchestration comparison holds the frame backend/version/settings fixed through an explicit evaluation-only deterministic configuration. If the agent elects not to collect frames, report the coverage difference rather than treating it as a matched-coverage orchestration result. Do not change production deterministic defaults to make evaluation convenient. The three newly supplied URL cases are acquisition/framing smoke cases, not additions to the frozen twelve-case holdout.
+Follow the [comparison plan](agent-vs-deterministic-pipeline.md). Agree on minimum per-reel output criteria before clarifying the controller goal and tool descriptions. Compare orchestration only: pin Zakira scene-plus-boundary collection for both paths via an evaluation-only deterministic configuration. Keep production defaults unchanged. Record actual coverage and trace differences from tool decisions through evidence to claims. Do not credit the controller for unexplained interpreter variation. The three URL smoke cases remain outside the frozen twelve.
 
 Use development cases for bounded tuning, freeze a candidate, then evaluate the reserved subset without feeding its outputs back into the same claimed holdout score. Preserve failed, exhausted, and not-run cases in the denominator/report. A changed candidate after seeing holdout output is a new development iteration, not fresh holdout evidence.
 
@@ -197,14 +207,14 @@ Alternative: connect the entire Zakira MCP surface or replace our recognizer/evi
 - SDK custom-tool semantics might differ from current documentation -> verify the pinned build before remote work and stop rather than broadening permissions.
 - External-tool and FFmpeg versions can be incompatible -> pin and verify the actual pair, record executable identities, and do not mistake source checkout version for installed version.
 - Scene-only selection misses boundaries and brief overlays -> include approved boundary anchors, fail on frame-budget overflow, disclose remaining coverage limits, and assess visual-name recall separately.
-- Changing backend and orchestration together confounds quality claims -> run separate controlled framing and matched-backend orchestration comparisons.
+- Changing backend and orchestration together confounds quality claims -> require matched Zakira settings and disclose actual coverage.
 
 ## Migration Plan
 
 1. Implement typed contracts, host context, synthetic tests, and an isolated controller factory; no default changes or live calls.
 2. Keep completed original-backend work as history. Add the Zakira CLI adapter, verified frame import, scene-plus-boundary policy, backend-aware cache/state, cancellation, and cleanup before claiming the revised visual tool is implemented.
 3. Keep all existing tests passing and verify a local synthetic extraction/recovery lifecycle with mocked provider responses.
-4. Add the opt-in CLI, prepare the private dataset, and freeze separate framing and matched-backend orchestration comparisons; run deliberately bounded live checks only on explicit invocation.
-5. Present comparison evidence. Any default switch or baseline removal is a separate user decision and change.
+4. Add the opt-in CLI, prepare the private dataset, and freeze a paired orchestration comparison with Zakira fixed; run bounded live checks only on explicit invocation.
+5. Write `comparison-conclusion.md` explaining where each path wins and why, including unresolved differences. Any default switch or baseline removal is a separate user decision and change.
 
 Rollback is to stop using `agent-extract`; existing commands and supported saved bundles remain usable. Do not delete historical evidence or attempts.

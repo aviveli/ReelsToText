@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Compare frame backends and agent-selected extraction on reproducible private inputs, separating backend changes from orchestration, tuning evidence from held-out checks, and quality from operating cost.
+Compare deterministic and agent-selected collection on reproducible private inputs with Zakira fixed, separating development from held-out checks and recommendation quality from operating cost.
 
 ## ADDED Requirements
 
@@ -35,23 +35,23 @@ Each comparison SHALL freeze code version, prompts, models, profiles, scope, loc
 - **WHEN** an earlier output used unknown settings or different inputs
 - **THEN** it remains historical evidence and is not presented as a matched baseline
 
-### Requirement: Separate backend and orchestration effects
-Framing and orchestration comparisons SHALL identify the variable being changed. A framing comparison MUST hold orchestration and text/interpretation settings fixed. An orchestration comparison MUST use the same frame backend and policy, or label its backend difference confounded. Evaluation-only configuration MUST NOT change production deterministic defaults.
+### Requirement: Fixed visual backend
+Both paths SHALL use the same Zakira version and scene-plus-boundary policy whenever collecting frames. The evaluation SHALL NOT benchmark alternative samplers. Evaluation-only configuration MUST NOT change production deterministic defaults.
 
-#### Scenario: New agent uses a different sampler
-- **WHEN** an agent result uses the new backend and its baseline uses the legacy sampler
-- **THEN** the report labels the backend difference and does not attribute quality changes solely to agent orchestration
+#### Scenario: Historical baseline uses a different sampler
+- **WHEN** a baseline used the legacy sampler
+- **THEN** the report excludes it from matched pairs and labels the backend difference
 
 #### Scenario: Matched-backend orchestration is evaluated
 - **WHEN** evaluation explicitly selects the same backend/version/policy for both orchestration paths
 - **THEN** production deterministic commands remain unchanged and actual visual coverage differences are still disclosed
 
 ### Requirement: Frame coverage assessment
-A framing comparison SHALL inspect coverage of expected visual names/details, boundary anchors, actual timestamp alignment, duplicate reduction, and brief overlays. Frame counts and JSON validity MUST NOT establish semantic improvement. Cap failures, missing anchors, unreadable frames, and incomplete operations MUST remain in the report.
+The evaluation SHALL inspect expected visual names/details, boundary anchors, timestamp alignment and brief overlays to explain recommendation differences. Frame counts and JSON validity MUST NOT establish semantic improvement. Cap failures, missing anchors, unreadable frames, and incomplete operations MUST remain in the report.
 
-#### Scenario: Scene selection produces fewer frames
-- **WHEN** a scene-based result contains fewer frames than interval sampling
-- **THEN** the report checks expected visual details and boundary coverage rather than declaring it more efficient at equal quality
+#### Scenario: Agent skips frames
+- **WHEN** the agent omits frames in a multimodal comparison
+- **THEN** the report records that choice and scores missing visual recommendations against the agreed multimodal expectations
 
 #### Scenario: A changing text overlay has no scene cut
 - **WHEN** expected text changes inside a visually similar scene
@@ -94,6 +94,13 @@ Live evaluation SHALL require an explicit invocation with a visible model-call c
 #### Scenario: Call ceiling would be exceeded
 - **WHEN** another controller or interpreter call would exceed the approved batch ceiling
 - **THEN** no such call starts and the remaining cases are recorded as not run
+
+### Requirement: Written decision rationale
+The evaluation SHALL produce a privacy-safe `comparison-conclusion.md` recommending an approach or explaining why evidence is inconclusive. It MUST distinguish development from reserved results, trace material wins and losses to tool choices and delivered evidence where possible, and report reliability, overhead and limitations.
+
+#### Scenario: Identical evidence yields different replies
+- **WHEN** the same evidence reaches the shared interpreter but the replies differ
+- **THEN** the conclusion does not credit the controller without supporting evidence
 
 ### Requirement: No automatic promotion
 Evaluation SHALL produce a comparison report, not replace the deterministic default. Changing the default or removing the baseline MUST require a separate user decision informed by semantic quality, reliability, latency, usage, and holdout limitations.

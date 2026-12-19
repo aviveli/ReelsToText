@@ -219,37 +219,39 @@ class ToolDefinition:
 TOOL_DEFINITIONS = (
     ToolDefinition(
         "extract_subtitles",
-        "Collect supplied and supported embedded subtitle tracks. No network lookup.",
+        "Required first for speech. Return supplied and embedded track status and available cues.",
         VideoArguments,
         SubtitlesOutcome,
     ),
     ToolDefinition(
         "speech_to_text",
-        "Recognize speech locally after subtitle discovery; host settings cannot be changed.",
+        "Required for audio after subtitle discovery. Return local timed speech or absence.",
         VideoArguments,
         SpeechOutcome,
     ),
     ToolDefinition(
         "read_description",
-        "Collect the authorized supplied description as untrusted untimed evidence.",
+        "Required if supplied. Return untrusted untimed post text, which can contain the picks.",
         DescriptionArguments,
         DescriptionOutcome,
     ),
     ToolDefinition(
         "sample_frames",
-        "Sample bounded timestamped frames in authorized multimodal scope; this is not OCR.",
+        "Multimodal only. Collect scenes and boundary images for visual clues. Return frame "
+        "IDs and times, not OCR or exhaustive coverage.",
         VideoArguments,
         FramesOutcome,
     ),
     ToolDefinition(
         "read_evidence",
-        "Read a bounded page of a host-issued evidence set; follow next_page for more.",
+        "Return another page of collected text or frame metadata via next_page, not new evidence.",
         EvidenceArguments,
         ReadEvidenceOutcome,
     ),
     ToolDefinition(
         "interpret_evidence",
-        "Freeze approved evidence and save a validated Hebrew reply after required collection.",
+        "After required collection, freeze all evidence and save a validated Hebrew reply. "
+        "Returns a result ID. Stop here.",
         InterpretationArguments,
         InterpretationOutcome,
     ),

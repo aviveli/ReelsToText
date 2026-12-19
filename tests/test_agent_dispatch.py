@@ -318,6 +318,28 @@ def test_deadline_is_rechecked_after_waiting_or_host_binding_validation(make_dis
     handlers["extract_subtitles"].assert_not_awaited()
 
 
+def test_controller_budget_denial_precedes_sdk_submission(make_dispatcher, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from reels_to_text.comparison_usage import BatchBudget
+
+    dispatcher, _ = make_dispatcher()
+    session = Mock(send_and_wait=AsyncMock())
+    budget = BatchBudget(live=True, ceiling=2)
+    dispatcher.before_submit = budget.admit("agent", False, {})
+    dispatcher.before_submit("controller", session, "", ())
+    dispatcher.before_submit("interpreter", session, "", ())
+
+    @asynccontextmanager
+    async def start(*_):
+        yield session
+
+    monkeypatch.setattr("reels_to_text.agent.controller_session", start)
+    with pytest.raises(AgentError, match="did not complete"):
+        asyncio.run(run_controller(dispatcher))
+    session.send_and_wait.assert_not_awaited()
+
+
 def test_controller_does_not_submit_after_session_setup_exhausts_run_deadline(
     make_dispatcher, monkeypatch
 ):

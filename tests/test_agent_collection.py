@@ -90,6 +90,84 @@ def empty_subtitles():
     ).model_dump_json()
 
 
+def test_paired_evaluation_reuses_only_retained_evidence_for_replay(intake, monkeypatch, tmp_path):
+    from reels_to_text import evaluation
+    from reels_to_text.attempts import InterpretationAttempt
+    from reels_to_text.copilot_adapter import CopilotInterpreter
+    from reels_to_text.rendering import validate_and_render
+
+    prepare, *_ = intake
+    bound = prepare()
+    operations = []
+    calls = []
+
+    async def worker(request):
+        operations.append(request.operation)
+        if request.operation == "extract_subtitles":
+            return empty_subtitles()
+        return TranscriptionResult(
+            status="no_speech", evidence=[], settings=request.speech_settings, elapsed_seconds=0.0
+        ).model_dump_json()
+
+    async def controller(dispatcher):
+        dispatcher.before_submit("controller", None, "synthetic", ())
+        resources = dispatcher.catalog.resources
+        await dispatcher.dispatch("extract_subtitles", {"video_id": resources.video_id})
+        await dispatcher.dispatch("speech_to_text", {"video_id": resources.video_id})
+        await dispatcher.dispatch("read_description", {"description_id": resources.description_id})
+        await dispatcher.dispatch("interpret_evidence", {"run_id": resources.run_id})
+        return dispatcher.finish()
+
+    async def interpret(adapter, bundle, *, frame_root, profile):
+        assert adapter.transport_retries == 0
+        adapter.before_submit("interpreter", None, "same input", ())
+        attempt = InterpretationAttempt.create(
+            adapter.output_directory,
+            model=adapter.settings.model,
+            profile=profile,
+            profile_instructions=profile.to_instructions(),
+            system_instructions="synthetic",
+            evidence_mode=adapter.evidence_mode,
+        )
+        attempt.received_response()
+        return attempt.complete(
+            validate_and_render(
+                '{"schema_version":2,"recommendations":[]}', bundle, no_visual_analysis=True
+            )
+        )
+
+    monkeypatch.setattr(evaluation, "code_identity", lambda _: {"revision": "synthetic"})
+    monkeypatch.setattr(evaluation, "bind_case", lambda *_: prepare())
+    monkeypatch.setattr(evaluation, "AgentCollection", lambda b: AgentCollection(b, worker=worker))
+    monkeypatch.setattr(evaluation, "run_controller", controller)
+    monkeypatch.setattr(CopilotInterpreter, "extract_recommendations", interpret)
+    case = {
+        "case_id": "sample",
+        "historical_exposure": "unknown",
+        "video": {"sha256": "a" * 64},
+        "description": {"sha256": "b" * 64},
+    }
+    report = asyncio.run(
+        evaluation.evaluate_pairs(
+            tmp_path,
+            tmp_path,
+            [case],
+            bound.settings,
+            bound.speech_settings,
+            include_replay=True,
+            admit=lambda *_: lambda layer, *_: calls.append(layer),
+            publish=lambda _: None,
+        )
+    )
+    assert operations == ["extract_subtitles", "speech_to_text"] * 2
+    assert calls == ["interpreter", "controller", "interpreter", "interpreter", "interpreter"]
+    assert all(row["result"] == "empty" for row in report["runs"])
+    assert [p["timing"] for p in report["pairs"]] == ["full", "retained_only"]
+    assert all(not p["confounded"] for p in report["pairs"])
+    assert len(report["configurations"]) == 1
+    assert all(not row["trace"] for row in report["runs"][2:])
+
+
 def test_interpretation_freezes_complete_evidence_and_rejects_later_changes(intake, monkeypatch):
     from reels_to_text.bundles import load_manifest
     from reels_to_text.copilot_adapter import CopilotInterpreter

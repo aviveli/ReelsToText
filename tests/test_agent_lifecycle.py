@@ -290,6 +290,26 @@ def lifecycle_pipeline(collection_factory, monkeypatch, fake_visual_provenance):
     return create, state
 
 
+def test_fixed_evaluation_collects_zakira_anchors_without_controller(lifecycle_pipeline):
+    from reels_to_text.evaluation import fixed_schedule
+
+    create, state = lifecycle_pipeline
+    collection = create("multimodal")
+    asyncio.run(fixed_schedule(collection))
+    record = load_agent_state(collection.preflight.run_directory)
+    assert record.controller_usage.admitted_requests == 0
+    assert record.visual_frames.backend == collection.preflight.zakira
+    assert [mapping.timestamp_seconds for mapping in record.visual_frames.mappings] == [0, 2.9]
+    assert state.calls[0][2].contact_sheets
+    assert [step.tool for step in record.trace] == [
+        "read_description",
+        "extract_subtitles",
+        "speech_to_text",
+        "sample_frames",
+        "interpret_evidence",
+    ]
+
+
 @pytest.mark.parametrize("mode", ["text-supported", "multimodal"])
 @pytest.mark.parametrize("late", [None, "shutdown", "cancel", "group"])
 def test_committed_hebrew_reply_survives_late_controller_errors_and_cleanup_runs_once(
@@ -461,6 +481,50 @@ def test_failed_agent_interpretation_recovers_through_ordinary_reinterpretation_
     if mode == "multimodal":
         assert not (root / Path(*STAGED_VIDEO.split("/"))).exists()
         assert (root / "zakira" / "runs" / "scenes" / "frame-capture.json").exists()
+
+
+@pytest.mark.parametrize("mode", ["text-supported", "multimodal"])
+def test_synthetic_agent_bundle_inspects_and_reinterprets_retained_evidence(
+    lifecycle_pipeline, mode, capsys
+):
+    from reels_to_text.cli import main
+
+    create, state = lifecycle_pipeline
+    collection = create(mode)
+    root = collection.preflight.run_directory
+
+    first = asyncio.run(run_controller(collection.dispatcher))
+    frozen_bundle = load_manifest(root).bundle.model_copy(deep=True)
+    original_reply = (first.attempt_directory / "reply.txt").read_text(encoding="utf-8")
+    assert main(["inspect-bundle", str(root)]) == 0
+    assert len(state.calls) == 1
+    inspection = capsys.readouterr().out
+    assert "Retained evidence only" in inspection
+    if mode == "text-supported":
+        assert "I recommend Harbor Cafe." in inspection
+        assert not any(hasattr(item, "path") for item in frozen_bundle.evidence)
+    else:
+        assert "frame-000001" in inspection
+        frames = [item for item in frozen_bundle.evidence if hasattr(item, "path")]
+        assert frames
+        assert all((root / frame.path).is_file() for frame in frames)
+
+    second = asyncio.run(
+        reinterpret_bundle(root, settings=CopilotSettings(home=collection.preflight.settings.home))
+    )
+
+    assert second.attempt_directory != first.attempt_directory
+    assert load_manifest(root).bundle == frozen_bundle
+    assert (first.attempt_directory / "reply.txt").read_text(encoding="utf-8") == original_reply
+    assert (second.attempt_directory / "reply.txt").read_text(encoding="utf-8") == second.reply_he
+    assert [call[:2] for call in state.calls] == [(mode, 0), (mode, 1)]
+    assert bool(state.calls[0][2].contact_sheets) == (mode == "multimodal")
+    assert bool(state.calls[1][2].contact_sheets) == (mode == "multimodal")
+    if mode == "multimodal":
+        assert not (root / Path(*STAGED_VIDEO.split("/"))).exists()
+    else:
+        assert not any(hasattr(item, "path") for item in frozen_bundle.evidence)
+    assert collection.preflight.video.path.read_bytes() == b"synthetic authorized local video"
 
 
 def test_nested_interpretation_deadline_joins_interpreter_without_retry_or_media_cleanup(

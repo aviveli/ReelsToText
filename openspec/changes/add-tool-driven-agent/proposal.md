@@ -22,7 +22,7 @@ The current application fixes evidence collection order in Python and uses Copil
 
 - `agent-orchestration`: Opt-in constrained Copilot orchestration, run lifecycle, termination, and compatibility with deterministic extraction.
 - `agent-tools`: Typed, bounded tools backed by local evidence processing, validated external frame artifacts, and the isolated interpreter.
-- `extraction-comparison`: Private reproducible comparison of frame collection and agent-selected extraction, separating backend changes from orchestration changes, with held-out evaluation and usage reporting.
+- `extraction-comparison`: Compare deterministic and agent-selected evidence collection with Zakira fixed for visuals. Explain recommendation quality, reliability and usage differences on development and reserved cases in a written conclusion.
 
 ### Modified Capabilities
 

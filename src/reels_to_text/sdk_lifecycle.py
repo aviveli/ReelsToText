@@ -4,10 +4,23 @@ import asyncio
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import TypeVar
+from typing import TYPE_CHECKING, Literal, Protocol, TypeVar
+
+if TYPE_CHECKING:
+    from copilot import CopilotSession
 
 T = TypeVar("T")
 SHUTDOWN_SECONDS = 5.0
+
+
+class SubmissionHook(Protocol):
+    def __call__(
+        self,
+        layer: Literal["controller", "interpreter"],
+        session: "CopilotSession",
+        prompt: str,
+        images: tuple[bytes, ...],
+    ) -> None: ...
 
 
 @asynccontextmanager
