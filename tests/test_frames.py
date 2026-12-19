@@ -7,7 +7,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from reels_to_text.frames import FrameSamplingSettings, sample_frames
+from reels_to_text.frames import (
+    FrameSamplingSettings,
+    TargetedFrameCue,
+    TargetedFrameSettings,
+    capture_targeted_frames,
+    sample_frames,
+)
 from reels_to_text.media import MediaStageError, MediaTools, ProbedVideo, probe_video
 
 
@@ -83,6 +89,103 @@ def test_bad_timeline_never_creates_images(raw, fake_sampling):
     assert not output.exists()
 
 
+def test_targeted_capture_uses_actual_frames_near_the_cue(fake_sampling):
+    video, output, runner = fake_sampling(timeline(7, 8, 10, 11))
+    result = capture_targeted_frames(
+        video,
+        output,
+        [TargetedFrameCue(evidence_id="speech-001", start_seconds=1.8, end_seconds=2.2)],
+    )
+    assert [frame.timestamp_seconds for frame in result.evidence] == [1, 3]
+    assert [
+        (item.requested_timestamp_seconds, item.actual_timestamp_seconds)
+        for item in result.mappings
+    ] == [(1.8, 1), (2.2, 3)]
+    assert all(0.8 <= item.actual_timestamp_seconds <= 3.2 for item in result.mappings)
+    assert len(list((output / "targeted-frames").iterdir())) == 2
+    assert runner.call_count == 2
+    arguments = runner.call_args.args[1]
+    assert arguments[arguments.index("-map") + 1] == "0:2"
+    assert "eq(n\\,1)" in arguments[arguments.index("-vf") + 1]
+    assert "eq(n\\,2)" in arguments[arguments.index("-vf") + 1]
+
+
+def test_no_targeted_cues_collects_no_frames_or_timeline(fake_sampling):
+    video, output, runner = fake_sampling(timeline(0, 5))
+    result = capture_targeted_frames(video, output, [])
+    assert result.evidence == []
+    assert result.mappings == []
+    runner.assert_not_called()
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("cue", "expected_timeline_calls"),
+    [
+        (TargetedFrameCue(evidence_id="long", start_seconds=1, end_seconds=4.5), 0),
+        (TargetedFrameCue(evidence_id="outside", start_seconds=179, end_seconds=181), 0),
+    ],
+)
+def test_invalid_or_unbounded_targeted_windows_fail_before_frame_output(
+    cue, expected_timeline_calls, fake_sampling
+):
+    video, output, runner = fake_sampling(timeline(0, 5, 10))
+    with pytest.raises(MediaStageError):
+        capture_targeted_frames(video, output, [cue])
+    assert runner.call_count == expected_timeline_calls
+    assert not (output / "targeted-frames").exists()
+
+
+def test_targeted_capture_rejects_cues_without_decoded_frames_inside_the_window(fake_sampling):
+    video, output, runner = fake_sampling(timeline(0, 10))
+    with pytest.raises(MediaStageError, match="No decoded frame"):
+        capture_targeted_frames(
+            video,
+            output,
+            [TargetedFrameCue(evidence_id="speech-001", start_seconds=4, end_seconds=5)],
+        )
+    assert runner.call_count == 1
+    assert not (output / "targeted-frames").exists()
+
+
+def test_targeted_capture_enforces_cue_and_frame_caps(fake_sampling):
+    video, output, runner = fake_sampling(timeline(*range(10)))
+    too_many_cues = [
+        TargetedFrameCue(
+            evidence_id=f"speech-{index}", start_seconds=float(index), end_seconds=float(index)
+        )
+        for index in range(5)
+    ]
+    with pytest.raises(MediaStageError, match="cue count"):
+        capture_targeted_frames(video, output, too_many_cues)
+    runner.assert_not_called()
+    with pytest.raises(MediaStageError, match="frame limit"):
+        capture_targeted_frames(
+            video,
+            output,
+            [TargetedFrameCue(evidence_id="speech-001", start_seconds=1, end_seconds=2)],
+            settings=TargetedFrameSettings(max_frames=1),
+        )
+    assert runner.call_count == 1
+    assert not (output / "targeted-frames").exists()
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"lead_seconds": 2},
+        {"lag_seconds": 2},
+        {"max_window_seconds": 6},
+        {"max_cues": 5},
+        {"max_frames": 9},
+        {"max_edge": 1281},
+    ],
+)
+def test_targeted_settings_cannot_raise_host_budgets(override):
+    with pytest.raises(ValueError):
+        TargetedFrameSettings(**override)
+
+
 def test_existing_frames_are_never_overwritten(fake_sampling):
     video, output, runner = fake_sampling(timeline(0, 5))
     existing = output / "frames"
@@ -154,6 +257,16 @@ def make_sampling_clip(real_tools, tmp_path):
     return make
 
 
+@pytest.fixture
+def project_media_tools():
+    root = Path(__file__).resolve().parents[1]
+    media = root / ".tools" / "ffmpeg" / "ffmpeg-9.0.2-essentials_build" / "bin"
+    ffmpeg, ffprobe = media / "ffmpeg.exe", media / "ffprobe.exe"
+    if not ffmpeg.is_file() or not ffprobe.is_file():
+        pytest.skip("Project-local FFmpeg tools are unavailable.")
+    return MediaTools(ffmpeg=ffmpeg, ffprobe=ffprobe)
+
+
 @pytest.mark.parametrize("audio", [False, True])
 def test_real_sampling_is_audio_independent_and_matches_frames(
     audio, make_sampling_clip, real_tools, tmp_path
@@ -210,6 +323,46 @@ def test_real_variable_rate_and_nonzero_start(make_sampling_clip, real_tools, tm
         probe_video(source, tools=real_tools), tmp_path / "output", tools=real_tools
     )
     assert [frame.timestamp_seconds for frame in frames] == [0, 5.5, 10.5]
+
+
+def test_real_targeted_capture_respects_variable_rate_nonzero_start_and_window(
+    project_media_tools, tmp_path
+):
+    source = tmp_path / "targeted vfr source.mkv"
+    project_media_tools.run(
+        "ffmpeg",
+        [
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:size=96x48:rate=2:duration=12",
+            "-vf",
+            "select='eq(n,0)+eq(n,1)+eq(n,11)+eq(n,15)+eq(n,21)',setpts=PTS+7/TB",
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "ffv1",
+            str(source),
+        ],
+        stage="frames",
+    )
+    video = probe_video(source, tools=project_media_tools)
+    result = capture_targeted_frames(
+        video,
+        tmp_path / "targeted",
+        [TargetedFrameCue(evidence_id="speech-001", start_seconds=5, end_seconds=7)],
+        tools=project_media_tools,
+    )
+    assert [frame.timestamp_seconds for frame in result.evidence] == [5.5, 7.5]
+    assert [
+        (item.requested_timestamp_seconds, item.actual_timestamp_seconds)
+        for item in result.mappings
+    ] == [(5, 5.5), (7, 7.5)]
+    assert all(4 <= item.actual_timestamp_seconds <= 8 for item in result.mappings)
+    assert len(list((tmp_path / "targeted" / "targeted-frames").iterdir())) == 2
 
 
 def test_real_default_coverage_and_configured_cap(make_sampling_clip, real_tools, tmp_path):

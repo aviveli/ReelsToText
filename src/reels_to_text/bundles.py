@@ -14,8 +14,15 @@ from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.media import MediaStageError, MediaTools, Stage, probe_video
 from reels_to_text.models import Contract, EvidenceBundle, FrameEvidence, SourceIdentity, Text
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
-from reels_to_text.subtitles import collect_subtitles
+from reels_to_text.subtitles import SubtitleCollection, collect_subtitles
 from reels_to_text.workspace import new_run, source_identity
+from reels_to_text.zakira import (
+    STAGED_VIDEO,
+    VisualProvenance,
+    ZakiraSettings,
+    collect_zakira_frames,
+    preflight_zakira,
+)
 
 Elapsed = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
@@ -27,15 +34,40 @@ class SpeechMetadata(Contract):
     engine_version: str | None = None
     elapsed_seconds: Elapsed
     temporary_audio_path: str | None = None
+    routing_reason: Literal[
+        "no_audio",
+        "captions_absent",
+        "captions_unusable",
+        "supplement_unverified_coverage",
+        "legacy_unknown",
+    ] = "legacy_unknown"
+    caption_availability: Literal["absent", "unusable", "available", "legacy_unknown"] = (
+        "legacy_unknown"
+    )
+    caption_coverage: Literal["unknown", "legacy_unknown"] = "legacy_unknown"
 
 
 class SubtitleMetadata(Contract):
-    status: Literal["absent", "unsupported", "empty", "collected"]
+    status: Literal["absent", "unsupported", "empty", "unusable", "collected"]
     stream_index: int | None = None
     codec: str | None = None
     source: SourceIdentity | None = None
+    failure_reason: str | None = None
     timestamp_origin_seconds: float = Field(default=0.0, allow_inf_nan=False)
     unsupported_stream_indices: list[int] = Field(default_factory=list)
+
+
+class SubtitleLookupLimits(Contract):
+    max_attempts: int = Field(default=1, ge=1, le=1)
+    timeout_seconds: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+    max_response_bytes: int = Field(default=1_048_576, ge=1)
+
+
+class SubtitleLookupMetadata(Contract):
+    status: Literal["not_requested", "found", "absent", "unsupported", "failed", "legacy_unknown"]
+    route: str | None = None
+    reason: str | None = None
+    limits: SubtitleLookupLimits = Field(default_factory=SubtitleLookupLimits)
 
 
 class TemporaryMedia(Contract):
@@ -45,9 +77,17 @@ class TemporaryMedia(Contract):
 
 class CollectionMetadata(Contract):
     frame_settings: FrameSamplingSettings
+    frame_mode: Literal["interval", "multimodal", "legacy_unknown"] = "legacy_unknown"
+    visual_provenance: VisualProvenance | None = None
     speech: SpeechMetadata
     embedded_subtitles: SubtitleMetadata
     supplied_subtitles: SubtitleMetadata
+    subtitle_lookup: SubtitleLookupMetadata = Field(
+        default_factory=lambda: SubtitleLookupMetadata(
+            status="legacy_unknown",
+            reason="This collection predates recorded subtitle-lookup outcomes.",
+        )
+    )
     description_status: Literal["absent", "collected"]
     media_timeout_seconds: float = Field(gt=0, allow_inf_nan=False)
     stage_seconds: dict[Stage, Elapsed]
@@ -164,6 +204,25 @@ def load_bundle(run_directory: str | Path) -> EvidenceBundle:
     return load_manifest(run_directory).bundle
 
 
+def _speech_routing(subtitles: SubtitleCollection, speech_status: str) -> tuple[str, str]:
+    tracks = (subtitles.embedded, subtitles.supplied)
+    if any(track.status == "collected" and track.evidence for track in tracks):
+        availability = "available"
+    elif any(track.status in {"unsupported", "empty", "unusable"} for track in tracks):
+        availability = "unusable"
+    else:
+        availability = "absent"
+    if speech_status == "no_audio":
+        reason = "no_audio"
+    elif availability == "available":
+        reason = "supplement_unverified_coverage"
+    elif availability == "unusable":
+        reason = "captions_unusable"
+    else:
+        reason = "captions_absent"
+    return availability, reason
+
+
 def collect_evidence(
     source: str | Path,
     output_directory: str | Path,
@@ -174,8 +233,16 @@ def collect_evidence(
     supplied_subtitles: str | Path | None = None,
     description_file: str | Path | None = None,
     source_url: str | None = None,
+    request_subtitle_lookup: bool = False,
+    frame_mode: Literal["interval", "multimodal"] = "interval",
+    zakira_settings: ZakiraSettings | None = None,
 ) -> Path:
     """Collect all evidence before committing a manifest; no interpretation or cleanup."""
+    if request_subtitle_lookup and not source_url:
+        raise MediaStageError(
+            "subtitle_lookup",
+            "An explicit subtitle lookup request requires the intended source URL.",
+        )
     tools = tools if tools is not None else MediaTools()
     frame_settings = frame_settings if frame_settings is not None else FrameSamplingSettings()
     timings: dict[Stage, float] = {}
@@ -194,11 +261,29 @@ def collect_evidence(
         subtitles = collect_subtitles(video, supplied_path=supplied_subtitles, tools=tools)
         timings["subtitles"] = time.perf_counter() - started
         started = time.perf_counter()
-        frames = sample_frames(video, run, tools=tools, settings=frame_settings)
+        visual_provenance = None
+        if frame_mode == "multimodal":
+            settings = zakira_settings or ZakiraSettings.project_local(Path.cwd()).model_copy(
+                update={
+                    "max_frames": frame_settings.max_frames,
+                    "max_edge": frame_settings.max_edge,
+                }
+            )
+            binding = preflight_zakira(settings, timeout=tools.timeout_seconds)
+            visual = collect_zakira_frames(video, run, binding, timeout=tools.timeout_seconds)
+            frames = visual.evidence
+            visual_provenance = visual.provenance
+        else:
+            if zakira_settings is not None:
+                raise MediaStageError(
+                    "configuration", "Zakira settings require frame_mode='multimodal'."
+                )
+            frames = sample_frames(video, run, tools=tools, settings=frame_settings)
         timings["frames"] = time.perf_counter() - started
         started = time.perf_counter()
         speech = transcribe_video(video, run, settings=speech_settings, tools=tools)
         timings["transcription"] = time.perf_counter() - started
+        caption_availability, routing_reason = _speech_routing(subtitles, speech.status)
         bundle = EvidenceBundle(
             schema_version=2,
             source=identity,
@@ -214,9 +299,14 @@ def collect_evidence(
         audio = speech.temporary_audio_path
         metadata = CollectionMetadata(
             frame_settings=frame_settings,
+            frame_mode=frame_mode,
+            visual_provenance=visual_provenance,
             speech=SpeechMetadata(
                 **speech.model_dump(exclude={"evidence", "temporary_audio_path"}),
                 temporary_audio_path=str(audio.relative_to(run)) if audio is not None else None,
+                routing_reason=routing_reason,
+                caption_availability=caption_availability,
+                caption_coverage="unknown",
             ),
             embedded_subtitles=SubtitleMetadata(
                 **subtitles.embedded.model_dump(exclude={"evidence"})
@@ -224,14 +314,31 @@ def collect_evidence(
             supplied_subtitles=SubtitleMetadata(
                 **subtitles.supplied.model_dump(exclude={"evidence"})
             ),
+            subtitle_lookup=SubtitleLookupMetadata(
+                status="unsupported" if request_subtitle_lookup else "not_requested",
+                reason=(
+                    "No permitted route currently returns genuine timed subtitle cues; "
+                    "local supplied and embedded discovery still ran."
+                    if request_subtitle_lookup
+                    else "Remote subtitle lookup was not requested."
+                ),
+                limits=SubtitleLookupLimits(),
+            ),
             description_status=description.status,
             media_timeout_seconds=tools.timeout_seconds,
             stage_seconds=timings,
-            temporary_media=(
-                [TemporaryMedia(kind="audio", path=str(audio.relative_to(run)))]
-                if audio is not None
-                else []
-            ),
+            temporary_media=[
+                *(
+                    [TemporaryMedia(kind="video", path=STAGED_VIDEO)]
+                    if frame_mode == "multimodal"
+                    else []
+                ),
+                *(
+                    [TemporaryMedia(kind="audio", path=str(audio.relative_to(run)))]
+                    if audio is not None
+                    else []
+                ),
+            ],
         )
         write_manifest(run, RunManifest(bundle=bundle, collection=metadata))
     except MediaStageError as error:

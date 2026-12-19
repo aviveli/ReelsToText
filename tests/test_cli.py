@@ -1,4 +1,6 @@
 import json
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -288,6 +290,99 @@ def test_invalid_supplied_subtitles_have_nonzero_status(monkeypatch, tmp_path, c
     output = capsys.readouterr()
     assert not output.out
     assert "failed at subtitles:" in output.err
+
+
+def test_deterministic_multimodal_cli_binds_explicit_zakira_pair(monkeypatch, tmp_path, capsys):
+    captured = {}
+
+    def collect(*args, **kwargs):
+        captured.update(kwargs)
+        return tmp_path / "run"
+
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collect)
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    assert (
+        main(
+            [
+                "collect-evidence",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--frame-mode",
+                "multimodal",
+                "--max-frames",
+                "30",
+                "--max-edge",
+                "640",
+                "--zakira-executable",
+                "zakira.exe",
+                "--zakira-ffmpeg",
+                "ffmpeg8.exe",
+                "--zakira-ffprobe",
+                "ffprobe8.exe",
+            ]
+        )
+        == 0
+    )
+    assert captured["frame_mode"] == "multimodal"
+    assert captured["zakira_settings"].executable == "zakira.exe"
+    assert captured["zakira_settings"].ffmpeg == "ffmpeg8.exe"
+    assert captured["zakira_settings"].ffprobe == "ffprobe8.exe"
+    assert captured["zakira_settings"].max_frames == 30
+    assert captured["zakira_settings"].max_edge == 640
+    assert "Evidence bundle saved at" in capsys.readouterr().out
+
+
+def test_zakira_executable_overrides_require_multimodal_mode(tmp_path):
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "collect-evidence",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--zakira-executable",
+                "zakira.exe",
+            ]
+        )
+
+
+def test_collection_cli_reports_embedded_subtitle_failure_and_fallback(
+    monkeypatch, tmp_path, capsys
+):
+    collection = SimpleNamespace(
+        embedded_subtitles=SimpleNamespace(
+            status="unusable", failure_reason="Cannot decode track."
+        ),
+        speech=SimpleNamespace(routing_reason="captions_unusable"),
+    )
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", Mock(return_value=tmp_path / "run"))
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=collection)
+    )
+    assert (
+        main(
+            [
+                "collect-evidence",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+            ]
+        )
+        == 0
+    )
+    output = capsys.readouterr()
+    assert "Evidence bundle saved at" in output.out
+    assert "Embedded subtitles were unusable" in output.err
+    assert "speech routing=captions_unusable" in output.err
 
 
 @pytest.mark.parametrize("as_json", [True, False])

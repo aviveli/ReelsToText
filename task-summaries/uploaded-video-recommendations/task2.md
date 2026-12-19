@@ -2,8 +2,8 @@
 
 ## What we completed
 
-Task 2 covers steps 2.1 through 2.6. Its purpose was to collect inspectable
-evidence from real videos before asking an interpretation model to produce
+Task 2 covers steps 2.1 through 2.11. Its purpose is to collect inspectable
+evidence from local videos before asking an interpretation model to produce
 recommendations.
 
 We can now validate a local video, sample frames, transcribe speech locally,
@@ -11,7 +11,7 @@ collect available subtitle tracks and an optional supplied description, and save
 everything needed for later interpretation in a unique evidence bundle.
 
 This is **evidence collection**, not recommendation extraction. The production
-Copilot interpretation step and readable Hebrew replies are still later work.
+Copilot interpretation step consumes the retained bundle in a separate stage.
 
 ### 2.1 - Validate the local video
 
@@ -107,8 +107,9 @@ times must already be video-relative. Malformed or out-of-bounds cues fail
 explicitly rather than being silently dropped or clipped.
 
 Absent, unsupported, empty, and collected tracks are distinct conditions.
-Bitmap subtitles are not automatically OCR'd. Existing subtitle tracks do not
-skip speech transcription in this slice.
+Bitmap subtitles are not automatically OCR'd. ASR runs after subtitle discovery
+when audio exists: it falls back when captions are absent or unusable and
+supplements collected captions because coverage is unverified.
 
 #### Embedded tracks versus burned-in captions
 
@@ -168,10 +169,11 @@ run-<unique-id>\
   frames\
     frame-001.jpg
     ...
-  temporary-media\                 (audio-bearing input only)
+  temporary-media\                 (audio and optional Zakira-staged video)
     audio.wav
     speech-request.json
     speech-response.json
+    zakira-input\source.mkv         (full multimodal collection only)
 ```
 
 The manifest envelope has `manifest_version: 1`. Inside it, the version-2
@@ -279,17 +281,22 @@ Detailed private fixtures, bundles, and experiment records remain under ignored
 - `bundle-checks-01e7836e\experiment-s_ubroah` for combined collection, persistence,
   and inspection.
 
-## Checkpoint after 2.6
+## Current checkpoint after 2.11
 
-Steps **2.1 through 2.6 are complete**. The complete current test suite has
-**270 passing tests**, with passing Ruff formatting/lint and strict OpenSpec
-validation. Overall change progress is **10 of 19 tracked tasks**.
+Steps **2.1 through 2.11 are complete**. Subtitle lookup outcomes and limits
+are retained in the collection manifest. Provenance URLs remain inert unless
+`--lookup-subtitles` is explicitly supplied; the current route is recorded as
+unsupported and does not access the network. Audio runs local ASR after local
+subtitle discovery, with reasons and unknown caption coverage recorded.
 
-Evidence collection and retained inspection are implemented. Contact sheets,
-the production interpretation adapter, extraction profiles, validated
-recommendation/reply persistence, and re-interpretation remain later work.
+Explicit `--frame-mode multimodal` uses the host-controlled Zakira scene and
+decoded-boundary adapter, retains its provenance, and fails without interval
+fallback. Targeted-capture primitives use host FFmpeg decoding because no
+verified Zakira single-cue route returns trusted actual times. They enforce
+four-cue/eight-frame/five-second-window limits and retain requested and decoded
+timestamps for variable-rate and nonzero-start media.
 
-**Automatic cleanup is not implemented yet.** Application-owned audio and
-worker files remain for inspection; they are not the user's original files.
-Bundles can contain private text/images and have no automatic expiry. The later
-lifecycle task must preserve all user-owned inputs and retained evidence.
+Focused checks for bundles, subtitles, speech, CLI routing, Zakira, and frames
+pass with Ruff formatting and lint. The targeted mode is not yet the default:
+later interpretation tasks must validate text gaps and wire a single bounded
+visual pass. The overall revised change is **22/30 tasks complete**.

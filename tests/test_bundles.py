@@ -9,9 +9,21 @@ import pytest
 from reels_to_text.bundles import collect_evidence, load_bundle, load_manifest, save_bundle
 from reels_to_text.cli import main
 from reels_to_text.descriptions import collect_description
-from reels_to_text.media import MediaStageError, MediaTools, ProbedVideo
-from reels_to_text.models import EvidenceBundle, FrameEvidence, SourceIdentity, TextEvidence
-from reels_to_text.speech import TranscriptionSettings
+from reels_to_text.media import MediaStageError, MediaStream, MediaTools, ProbedVideo
+from reels_to_text.models import (
+    EvidenceBundle,
+    FrameEvidence,
+    SourceIdentity,
+    TextEvidence,
+)
+from reels_to_text.speech import TranscriptionResult, TranscriptionSettings
+from reels_to_text.subtitles import SubtitleCollection, SubtitleTrackResult
+from reels_to_text.workspace import source_identity
+from reels_to_text.zakira import (
+    FrameMapping,
+    VisualProvenance,
+    ZakiraFrameCollection,
+)
 
 
 @pytest.fixture
@@ -261,8 +273,9 @@ def test_collection_cli_failure_discloses_run_without_success(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("with_description", [False, True])
+@pytest.mark.parametrize("lookup_requested", [False, True])
 def test_real_silent_collection_retains_stages_settings_and_optional_text(
-    real_tools, tmp_path, monkeypatch, capsys, with_description
+    real_tools, tmp_path, monkeypatch, capsys, with_description, lookup_requested
 ):
     source = tmp_path / "video \u05e1\u05e8\u05d8.mkv"
     real_tools.run(
@@ -308,6 +321,7 @@ def test_real_silent_collection_retains_stages_settings_and_optional_text(
                 str(subtitles),
                 "--source-url",
                 "https://example.invalid/reel",
+                *(["--lookup-subtitles"] if lookup_requested else []),
                 "--ffmpeg",
                 str(real_tools.ffmpeg),
                 "--ffprobe",
@@ -321,7 +335,17 @@ def test_real_silent_collection_retains_stages_settings_and_optional_text(
     run = next(output.iterdir())
     manifest = load_manifest(run)
     assert manifest.collection.speech.status == "no_audio"
+    assert manifest.collection.speech.routing_reason == "no_audio"
+    assert manifest.collection.speech.caption_coverage == "unknown"
     assert manifest.collection.embedded_subtitles.status == "absent"
+    assert manifest.collection.subtitle_lookup.status == (
+        "unsupported" if lookup_requested else "not_requested"
+    )
+    if lookup_requested:
+        assert "No permitted route" in manifest.collection.subtitle_lookup.reason
+    else:
+        assert "not requested" in manifest.collection.subtitle_lookup.reason
+    assert manifest.collection.subtitle_lookup.limits.max_attempts == 1
     assert manifest.collection.supplied_subtitles.status == "collected"
     assert (
         manifest.collection.supplied_subtitles.source.sha256
@@ -334,6 +358,11 @@ def test_real_silent_collection_retains_stages_settings_and_optional_text(
     assert manifest.bundle.source.url == "https://example.invalid/reel"
     assert all(path.read_bytes() == raw for path, raw in originals.items())
     assert not (run / "temporary-media").exists()
+    if manifest.collection is not None:
+        persisted = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+        del persisted["collection"]["subtitle_lookup"]
+        (run / "manifest.json").write_text(json.dumps(persisted), encoding="utf-8")
+        assert load_manifest(run).collection.subtitle_lookup.status == "legacy_unknown"
     for path in originals:
         path.unlink()
     assert load_bundle(run) == manifest.bundle
@@ -343,3 +372,262 @@ def test_real_silent_collection_retains_stages_settings_and_optional_text(
         == with_description
     )
     network.assert_not_called()
+
+
+def test_remote_subtitle_lookup_requires_an_explicit_source(monkeypatch, tmp_path):
+    collection = Mock(side_effect=AssertionError("Invalid lookup request must stop first."))
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collection)
+    with pytest.raises(SystemExit):
+        main(
+            [
+                "collect-evidence",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--lookup-subtitles",
+            ]
+        )
+    collection.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("track_status", "expected_availability", "expected_reason"),
+    [
+        ("absent", "absent", "captions_absent"),
+        ("unsupported", "unusable", "captions_unusable"),
+        ("empty", "unusable", "captions_unusable"),
+        ("unusable", "unusable", "captions_unusable"),
+        ("collected", "available", "supplement_unverified_coverage"),
+    ],
+)
+def test_audio_routing_runs_asr_after_discovery_and_retains_both_sources(
+    monkeypatch, tmp_path, track_status, expected_availability, expected_reason
+):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"untouched source")
+    video = ProbedVideo(
+        source,
+        10.0,
+        0,
+        (
+            MediaStream(index=0, codec_type="video", codec_name="h264"),
+            MediaStream(index=1, codec_type="audio", codec_name="aac"),
+        ),
+    )
+    cue = TextEvidence(
+        id="embedded-subtitle-001",
+        kind="embedded_subtitle",
+        start_seconds=1.0,
+        end_seconds=2.0,
+        text="Caption text",
+    )
+    speech = TextEvidence(
+        id="speech-001",
+        kind="speech",
+        start_seconds=1.0,
+        end_seconds=2.0,
+        text="Recognized speech",
+    )
+    events = []
+    subtitles = SubtitleCollection(
+        embedded=SubtitleTrackResult(
+            status=track_status,
+            evidence=[cue] if track_status == "collected" else [],
+        ),
+        supplied=SubtitleTrackResult(status="absent"),
+    )
+    monkeypatch.setattr("reels_to_text.bundles.probe_video", lambda *_args, **_kwargs: video)
+    monkeypatch.setattr(
+        "reels_to_text.bundles.collect_subtitles",
+        lambda *_args, **_kwargs: (events.append("subtitles"), subtitles)[1],
+    )
+    monkeypatch.setattr("reels_to_text.bundles.sample_frames", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        "reels_to_text.bundles.transcribe_video",
+        lambda *_args, **_kwargs: (
+            events.append("asr"),
+            TranscriptionResult(
+                status="transcribed",
+                evidence=[speech],
+                settings=TranscriptionSettings(model="local-model"),
+                elapsed_seconds=0.1,
+            ),
+        )[1],
+    )
+
+    run = collect_evidence(
+        source,
+        tmp_path / "runs",
+        speech_settings=TranscriptionSettings(model="local-model"),
+    )
+    manifest = load_manifest(run)
+    assert events.index("subtitles") < events.index("asr")
+    assert manifest.collection.speech.status == "transcribed"
+    assert manifest.collection.speech.caption_availability == expected_availability
+    assert manifest.collection.speech.caption_coverage == "unknown"
+    assert manifest.collection.speech.routing_reason == expected_reason
+    assert any(item.kind == "speech" for item in manifest.bundle.evidence)
+    assert any(item.kind == "embedded_subtitle" for item in manifest.bundle.evidence) == (
+        track_status == "collected"
+    )
+    assert source.read_bytes() == b"untouched source"
+
+
+def test_selected_recognizer_failure_remains_a_collection_failure(monkeypatch, tmp_path):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"untouched source")
+    video = ProbedVideo(
+        source,
+        10.0,
+        0,
+        (
+            MediaStream(index=0, codec_type="video", codec_name="h264"),
+            MediaStream(index=1, codec_type="audio", codec_name="aac"),
+        ),
+    )
+    cue = TextEvidence(
+        id="supplied-subtitle-001",
+        kind="supplied_subtitle",
+        start_seconds=1.0,
+        end_seconds=2.0,
+        text="Caption text",
+    )
+    subtitles = SubtitleCollection(
+        embedded=SubtitleTrackResult(status="absent"),
+        supplied=SubtitleTrackResult(status="collected", evidence=[cue]),
+    )
+    monkeypatch.setattr("reels_to_text.bundles.probe_video", lambda *_args, **_kwargs: video)
+    monkeypatch.setattr(
+        "reels_to_text.bundles.collect_subtitles", lambda *_args, **_kwargs: subtitles
+    )
+    monkeypatch.setattr("reels_to_text.bundles.sample_frames", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        "reels_to_text.bundles.transcribe_video",
+        Mock(side_effect=MediaStageError("transcription", "Recognizer failed.")),
+    )
+    with pytest.raises(MediaStageError, match="Recognizer failed"):
+        collect_evidence(
+            source,
+            tmp_path / "runs",
+            speech_settings=TranscriptionSettings(model="local-model"),
+        )
+    run = next((tmp_path / "runs").iterdir())
+    assert not (run / "manifest.json").exists()
+    assert source.read_bytes() == b"untouched source"
+
+
+def test_multimodal_collection_uses_zakira_and_retains_actual_frame_provenance(
+    monkeypatch, tmp_path, fake_zakira_binding
+):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"untouched source")
+    video = ProbedVideo(
+        source,
+        10.0,
+        0,
+        (MediaStream(index=0, codec_type="video", codec_name="h264"),),
+    )
+    frames = [
+        FrameEvidence(
+            id=f"frame-{index:03d}",
+            kind="frame",
+            timestamp_seconds=timestamp,
+            path=f"zakira/runs/scenes/frames/frame-{index:03d}.jpg",
+        )
+        for index, timestamp in ((1, 0.125), (2, 9.875))
+    ]
+    binding = fake_zakira_binding
+    identity = source_identity(source)
+    provenance = VisualProvenance(
+        backend=binding,
+        source=identity,
+        staged_source=identity,
+        original_artifacts=["zakira/runs/scenes/frame-capture.json"],
+        mappings=[
+            FrameMapping(
+                application_id=frame.id,
+                external_id=f"scene-{index}",
+                role="first" if index == 1 else "last",
+                decoded_index=index - 1,
+                timestamp_seconds=frame.timestamp_seconds,
+                path=frame.path,
+            )
+            for index, frame in enumerate(frames, start=1)
+        ],
+        warnings=[],
+        elapsed_seconds=0.1,
+    )
+    sampled = Mock(side_effect=AssertionError("Full multimodal mode cannot use intervals."))
+
+    def collect_visual(probed, run, supplied_binding, *, timeout):
+        assert probed is video
+        assert supplied_binding == binding
+        assert timeout == 120
+        for frame in frames:
+            path = run / frame.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"synthetic retained image")
+        return ZakiraFrameCollection(evidence=frames, provenance=provenance)
+
+    monkeypatch.setattr("reels_to_text.bundles.probe_video", lambda *_args, **_kwargs: video)
+    monkeypatch.setattr("reels_to_text.bundles.sample_frames", sampled)
+    monkeypatch.setattr("reels_to_text.bundles.preflight_zakira", Mock(return_value=binding))
+    monkeypatch.setattr("reels_to_text.bundles.collect_zakira_frames", collect_visual)
+    run = collect_evidence(
+        source,
+        tmp_path / "runs",
+        speech_settings=TranscriptionSettings(model="local-model"),
+        frame_mode="multimodal",
+        zakira_settings=binding.settings,
+    )
+    manifest = load_manifest(run)
+    retained = [item for item in manifest.bundle.evidence if isinstance(item, FrameEvidence)]
+    assert [frame.timestamp_seconds for frame in retained] == [0.125, 9.875]
+    assert manifest.collection.frame_mode == "multimodal"
+    assert manifest.collection.visual_provenance == provenance
+    assert [(item.kind, item.path) for item in manifest.collection.temporary_media] == [
+        ("video", "temporary-media/zakira-input/source.mkv")
+    ]
+    assert all((run / frame.path).read_bytes() == b"synthetic retained image" for frame in frames)
+    sampled.assert_not_called()
+    assert source.read_bytes() == b"untouched source"
+
+
+@pytest.mark.parametrize("failure", ["preflight", "timeout", "overflow"])
+def test_multimodal_zakira_failure_does_not_fall_back_to_interval_sampling(
+    failure, monkeypatch, tmp_path, fake_zakira_binding
+):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"untouched source")
+    video = ProbedVideo(
+        source,
+        10.0,
+        0,
+        (MediaStream(index=0, codec_type="video", codec_name="h264"),),
+    )
+    sampled = Mock(side_effect=AssertionError("Zakira failure must not change capture mode."))
+    monkeypatch.setattr("reels_to_text.bundles.probe_video", lambda *_args, **_kwargs: video)
+    monkeypatch.setattr("reels_to_text.bundles.sample_frames", sampled)
+    message = {
+        "preflight": "Zakira preflight failed.",
+        "timeout": "Zakira timed out.",
+        "overflow": "Scenes plus anchors exceed the frame budget.",
+    }[failure]
+    preflight = Mock(return_value=fake_zakira_binding)
+    if failure == "preflight":
+        preflight.side_effect = MediaStageError("frames", message)
+    monkeypatch.setattr("reels_to_text.bundles.preflight_zakira", preflight)
+    collect_visual = Mock(side_effect=MediaStageError("frames", message))
+    monkeypatch.setattr("reels_to_text.bundles.collect_zakira_frames", collect_visual)
+    with pytest.raises(MediaStageError, match=message):
+        collect_evidence(
+            source,
+            tmp_path / "runs",
+            speech_settings=TranscriptionSettings(model="local-model"),
+            frame_mode="multimodal",
+            zakira_settings=fake_zakira_binding.settings,
+        )
+    sampled.assert_not_called()
+    assert collect_visual.called is (failure != "preflight")

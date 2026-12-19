@@ -22,11 +22,12 @@ _VTT_TIME = r"(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3}"
 
 
 class SubtitleTrackResult(Contract):
-    status: Literal["absent", "unsupported", "empty", "collected"]
+    status: Literal["absent", "unsupported", "empty", "unusable", "collected"]
     evidence: list[TextEvidence] = Field(default_factory=list)
     stream_index: int | None = None
     codec: str | None = None
     source: SourceIdentity | None = None
+    failure_reason: str | None = None
     timestamp_origin_seconds: float = Field(default=0.0, allow_inf_nan=False)
     unsupported_stream_indices: list[int] = Field(default_factory=list)
 
@@ -252,5 +253,11 @@ def collect_subtitles(
 ) -> SubtitleCollection:
     """Keep first-supported embedded and supplied tracks separate; never infer burned-in cues."""
     supplied = collect_supplied_subtitles(video, supplied_path)
-    embedded = _embedded(video, tools if tools is not None else MediaTools())
+    try:
+        embedded = _embedded(video, tools if tools is not None else MediaTools())
+    except MediaStageError as error:
+        embedded = SubtitleTrackResult(
+            status="unusable",
+            failure_reason=error.message,
+        )
     return SubtitleCollection(embedded=embedded, supplied=supplied)

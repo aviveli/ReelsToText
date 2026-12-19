@@ -44,7 +44,7 @@ faster-whisper CPU/int8 recognition; `--copilot-model` selects remote interpreta
 and, for the agent, the controller too. `--language he` remains local recognition.
 Replace the UTF-8 description path, or omit `--description-file` if none is supplied.
 
-Unchanged deterministic extraction uses interval frames:
+Deterministic extraction currently defaults to interval frames:
 
 ```powershell
 .\.venv\Scripts\reels-to-text.exe extract 'C:\videos\case-01.mp4' `
@@ -56,6 +56,36 @@ Unchanged deterministic extraction uses interval frames:
   --ffmpeg '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe' `
   --ffprobe '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe'
 ```
+
+For an explicit full multimodal run, select Zakira scenes and decoded boundary
+frames. Use the compatible project-local Zakira **0.17.2** and FFmpeg/ffprobe
+**8.0.1** pair; it is separate from the application's FFmpeg version:
+
+```powershell
+.\.venv\Scripts\reels-to-text.exe extract 'C:\videos\case-01.mp4' `
+  --output '.\.tools\runs\deterministic-full' `
+  --model 'C:\models\faster-whisper-small' --language he `
+  --copilot-home 'C:\copilot-home' --copilot-model 'YOUR-COPILOT-MODEL' `
+  --frame-mode multimodal --max-frames 40 --max-edge 1280 `
+  --zakira-executable '.\.tools\zakira\bin\zakira-replay.exe' `
+  --zakira-ffmpeg '.\.tools\zakira\media\ffmpeg-8.0.1-essentials_build\bin\ffmpeg.exe' `
+  --zakira-ffprobe '.\.tools\zakira\media\ffmpeg-8.0.1-essentials_build\bin\ffprobe.exe'
+```
+
+The run retains Zakira configuration and scene-to-original-frame provenance.
+Scenes plus first/last decoded anchors must fit the 40-frame cap. Missing or
+incompatible dependencies, timeouts, and overflow fail explicitly; full mode
+never falls back to interval sampling.
+
+Targeted capture uses bounded host FFmpeg decoding rather than Zakira: the
+current Zakira scene interface has no verified single-cue capture route with
+trusted actual timestamps. The host resolves timed cues against decoded frame
+timestamps, captures only within cue windows (one-second lead/lag; five-second
+maximum window), and retains each requested time beside the actual decoded
+time. It allows at most four cues and eight frames per batch. Variable-rate and
+nonzero-start timelines use the first decoded video frame as time zero. This
+capture primitive is not yet the default extraction flow; the later targeted
+interpretation tasks connect model-proposed, validated cues to it.
 
 Agent text scope never collects or sends frames and needs no Zakira:
 
@@ -1149,9 +1179,31 @@ local speech. Optional `--description-file`, `--subtitles`, and `--source-url`
 can be omitted. Frame, media-timeout, and speech options match the standalone
 commands: five seconds/40 frames/1280-pixel maximum edge, 120 seconds per media
 subprocess, and four CPU threads/1200 seconds for transcription by default.
-Model selection remains explicit, even for a video without audio; the recognizer
-is never invoked when there is no audio. A subtitle track does not skip ASR.
-This operation calls no interpretation provider or downloader.
+Model selection remains explicit. Subtitle discovery finishes before ASR. If
+audio exists, ASR runs when captions are absent or unusable; when captions are
+found, ASR supplements them because coverage has not been verified. Captions
+and speech remain separate evidence. With no audio, the bundle records that
+state and skips the recognizer. A selected recognizer failure remains an
+explicit collection failure, not an empty transcript.
+This operation calls no interpretation provider or downloader by default.
+
+`--source-url` is provenance only and never triggers retrieval. The optional
+`--lookup-subtitles` flag is a separate explicit request and requires
+`--source-url`; the current provider/extractor checks found no permitted route
+that returns genuine timed subtitle cues. The run records that lookup as
+`unsupported` and continues with supplied and embedded tracks. No remote request
+is made, and descriptions or generated transcripts are not classified as
+retrieved subtitles. Without the flag, the retained lookup outcome is
+`not_requested`.
+A supported embedded track that fails decoding is retained as `unusable` with
+its failure reason; local ASR then runs when audio is available. Invalid
+explicitly supplied subtitle files remain hard errors.
+
+The manifest records `collection.speech.caption_availability`,
+`caption_coverage`, and `routing_reason`. Coverage remains `unknown` even when
+subtitle files parse successfully; the application does not treat parseability
+as proof that all dialogue is covered. Reasons distinguish absent or unusable
+captions, supplementary recognition for unverified coverage, and no audio.
 
 Each run contains:
 
@@ -1161,10 +1213,11 @@ run-<unique-id>\
   frames\
     frame-001.jpg
     ...
-  temporary-media\                 (audio-bearing input only)
+  temporary-media\                 (audio and optional Zakira-staged video)
     audio.wav                      (removed after durable extraction success)
     speech-request.json
     speech-response.json
+    zakira-input\source.mkv         (removed after durable extraction success)
   attempts\                        (after extraction/re-interpretation)
     attempt-<unique-id>\
       attempt.json

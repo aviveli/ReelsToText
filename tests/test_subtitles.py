@@ -183,11 +183,13 @@ def test_supported_but_empty_embedded_track_is_not_a_failure(video):
     assert result.embedded.stream_index == 2
 
 
-def test_embedded_extraction_failure_is_not_absent_evidence(video):
+def test_embedded_extraction_failure_is_recorded_as_unusable(video):
     tools = Mock()
     tools.run.side_effect = MediaStageError("subtitles", "Cannot decode track")
-    with pytest.raises(MediaStageError, match="Cannot decode track"):
-        collect_subtitles(embedded_video(video), tools=tools)
+    result = collect_subtitles(embedded_video(video), tools=tools)
+    assert result.embedded.status == "unusable"
+    assert result.embedded.failure_reason == "Cannot decode track"
+    assert result.supplied.status == "absent"
 
 
 @pytest.mark.parametrize(
@@ -199,15 +201,15 @@ def test_embedded_extraction_failure_is_not_absent_evidence(video):
         "{}",
     ],
 )
-def test_invalid_or_pre_video_packet_timestamps_fail_before_srt_can_clip_them(packets, video):
+def test_invalid_or_pre_video_embedded_track_is_unusable_not_absent(packets, video):
     tools = Mock()
     tools.run.side_effect = [
         '{"frames": [{"best_effort_timestamp_time": "5.0"}]}',
         packets,
     ]
-    with pytest.raises(MediaStageError) as exc:
-        collect_subtitles(embedded_video(video), tools=tools)
-    assert exc.value.stage == "subtitles"
+    result = collect_subtitles(embedded_video(video), tools=tools)
+    assert result.embedded.status == "unusable"
+    assert result.embedded.failure_reason
     assert tools.run.call_count == 2
     assert all(call.args[0] == "ffprobe" for call in tools.run.call_args_list)
 

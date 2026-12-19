@@ -305,6 +305,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--max-edge", type=int, default=1280, metavar="PIXELS")
     for command in (frames, collect, extract):
         command.add_argument("--interval", type=float, default=5.0, metavar="SECONDS")
+    for command in (collect, extract):
+        command.add_argument(
+            "--frame-mode",
+            choices=["interval", "multimodal"],
+            default="interval",
+            help="Use interval sampling or explicit Zakira scenes plus decoded boundary frames.",
+        )
+        command.add_argument("--zakira-executable", type=Path)
+        command.add_argument("--zakira-ffmpeg", type=Path)
+        command.add_argument("--zakira-ffprobe", type=Path)
     speech.add_argument("--output", type=Path, required=True, help="Parent of new temporary-media.")
     for command in (speech, collect, extract, agent):
         command.add_argument(
@@ -320,6 +330,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument(
             "--subtitles", type=Path, help="Optional supplied UTF-8 SRT/WebVTT file."
         )
+    for command in (collect, extract):
+        command.add_argument(
+            "--lookup-subtitles",
+            action="store_true",
+            help=(
+                "Explicitly request remote subtitle lookup for --source-url "
+                "(currently unsupported)."
+            ),
+        )
     subtitles.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     for command in (description, collect, extract, agent):
         command.add_argument(
@@ -328,6 +347,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--source-url", help="Optional provenance only; never fetched.")
     description.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     args = parser.parse_args(argv)
+    if (
+        args.command in ("collect-evidence", "extract")
+        and args.lookup_subtitles
+        and not args.source_url
+    ):
+        parser.error("--lookup-subtitles requires --source-url for the intended source.")
     if args.command == "agent-extract":
         return _agent_extract(args, parser)
     copilot_settings = None
@@ -390,6 +415,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         settings = None
         speech_settings = None
+        zakira_settings = None
         if args.command in ("sample-frames", "collect-evidence", "extract"):
             try:
                 settings = FrameSamplingSettings(
@@ -399,6 +425,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             except ValidationError as error:
                 parser.error(f"Invalid frame sampling settings: {error}")
+        if args.command in ("collect-evidence", "extract"):
+            overrides = {
+                key: str(value)
+                for key, value in {
+                    "executable": args.zakira_executable,
+                    "ffmpeg": args.zakira_ffmpeg,
+                    "ffprobe": args.zakira_ffprobe,
+                }.items()
+                if value is not None
+            }
+            if args.frame_mode == "multimodal":
+                defaults = ZakiraSettings.project_local(Path.cwd()).model_dump()
+                try:
+                    zakira_settings = ZakiraSettings(
+                        **{
+                            **defaults,
+                            **overrides,
+                            "max_frames": settings.max_frames,
+                            "max_edge": settings.max_edge,
+                        }
+                    )
+                except ValidationError as error:
+                    parser.error(f"Invalid Zakira settings: {error}")
+            elif overrides:
+                parser.error("Zakira executable options require --frame-mode multimodal.")
         if args.command in ("transcribe", "collect-evidence", "extract"):
             try:
                 speech_settings = TranscriptionSettings(
@@ -422,7 +473,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                     supplied_subtitles=args.subtitles,
                     description_file=args.description_file,
                     source_url=args.source_url,
+                    request_subtitle_lookup=args.lookup_subtitles,
+                    frame_mode=args.frame_mode,
+                    zakira_settings=zakira_settings,
                 )
+                collection = load_manifest(run).collection
+                if collection is not None and collection.embedded_subtitles.status == "unusable":
+                    print(
+                        "Embedded subtitles were unusable: "
+                        f"{collection.embedded_subtitles.failure_reason}; "
+                        f"speech routing={collection.speech.routing_reason}.",
+                        file=sys.stderr,
+                    )
+                if args.lookup_subtitles:
+                    print(
+                        "Subtitle lookup outcome: unsupported; no permitted route currently "
+                        "returns genuine timed cues. Local subtitle discovery still ran.",
+                        file=sys.stderr,
+                    )
                 if args.command == "extract":
                     assert copilot_settings is not None and profile is not None
                     print(f"Evidence bundle saved at {run}.", file=sys.stderr)
