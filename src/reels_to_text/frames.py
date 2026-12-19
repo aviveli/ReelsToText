@@ -235,7 +235,10 @@ def capture_targeted_frames(
     for cue in cues:
         start = max(0.0, cue.start_seconds - settings.lead_seconds)
         end = min(video.duration_seconds, cue.end_seconds + settings.lag_seconds)
-        if end - start > settings.max_window_seconds:
+        span = end - start
+        if span > settings.max_window_seconds and not math.isclose(
+            span, settings.max_window_seconds
+        ):
             raise MediaStageError("frames", "Targeted frame window exceeds its configured limit.")
         windows.append((cue, start, end))
 

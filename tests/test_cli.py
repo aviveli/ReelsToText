@@ -4,9 +4,10 @@ from unittest.mock import Mock
 
 import pytest
 
+from reels_to_text.bundles import RunManifest
 from reels_to_text.cli import main
 from reels_to_text.media import MediaStageError, ProbedVideo
-from reels_to_text.models import FrameEvidence
+from reels_to_text.models import EvidenceBundle, FrameEvidence
 from reels_to_text.speech import TranscriptionResult
 from reels_to_text.subtitles import SubtitleCollection, SubtitleTrackResult
 
@@ -618,6 +619,59 @@ def test_reinterpret_cli_passes_selected_evidence_scope(
         == 0
     )
     assert captured["scope"] == expected_scope
+
+
+@pytest.mark.parametrize(
+    ("stored_scope", "override", "expected_scope", "images_disclosed"),
+    [
+        ("targeted", None, "targeted", False),
+        ("text-only", None, "text-only", False),
+        ("text-supported", None, "text-supported", False),
+        ("multimodal", None, "multimodal", True),
+        ("multimodal", "targeted", "targeted", False),
+        (None, None, None, True),
+    ],
+)
+def test_reinterpret_disclosure_matches_effective_scope(
+    stored_scope, override, expected_scope, images_disclosed, tmp_path, capsys, monkeypatch
+):
+    run = tmp_path / "run"
+    run.mkdir()
+    bundle = EvidenceBundle(
+        schema_version=2,
+        source={"path": "local.mp4", "sha256": "a" * 64},
+        duration_seconds=1,
+        evidence=[],
+    )
+    manifest = RunManifest(bundle=bundle, evidence_scope=stored_scope)
+    (run / "manifest.json").write_text(manifest.model_dump_json(), encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    actual_scopes = []
+
+    async def reinterpret(_run, *, evidence_scope, **_kwargs):
+        actual_scopes.append(evidence_scope)
+        return SimpleNamespace()
+
+    monkeypatch.setattr("reels_to_text.cli.reinterpret_bundle", reinterpret)
+    monkeypatch.setattr("reels_to_text.cli._report_saved_reply", lambda _output: 0)
+    arguments = ["--evidence-scope", override] if override else []
+
+    assert (
+        main(
+            [
+                "reinterpret",
+                str(run),
+                "--copilot-home",
+                str(home),
+                *arguments,
+            ]
+        )
+        == 0
+    )
+    assert actual_scopes == [expected_scope]
+    disclosure = capsys.readouterr().err
+    assert ("can send contact sheets of retained" in disclosure) is images_disclosed
 
 
 def test_extract_collection_failure_does_not_start_interpretation(monkeypatch, tmp_path, capsys):

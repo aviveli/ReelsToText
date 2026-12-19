@@ -16,7 +16,7 @@ from reels_to_text.attempts import SavedRecommendationReply
 from reels_to_text.bundles import collect_evidence, load_manifest
 from reels_to_text.copilot_adapter import DEFAULT_COPILOT_MODEL, CopilotSettings
 from reels_to_text.descriptions import collect_description
-from reels_to_text.extraction import extract_bundle, reinterpret_bundle
+from reels_to_text.extraction import extract_bundle, reinterpret_bundle, resolve_reinterpret_scope
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.interpretation import EvidenceScope, InterpretationError
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
@@ -42,9 +42,24 @@ def _interpret_run(
     profile: ExtractionProfile,
     evidence_scope: EvidenceScope | None = None,
 ) -> int:
+    try:
+        effective_scope = resolve_reinterpret_scope(run, evidence_scope)
+    except MediaStageError as error:
+        print(
+            f"Evidence loading failed at {error} "
+            f"Any temporary media remains under {run / 'temporary-media'}.",
+            file=sys.stderr,
+        )
+        return 1
+    visual_disclosure = (
+        "Text-only and targeted retained-evidence interpretation send no images."
+        if effective_scope in {"text-only", "text-supported", "targeted"}
+        else "Multimodal retained-evidence interpretation can send contact sheets of retained "
+        "frames within the model's image limits. No new frames are collected."
+    )
     print(
-        "Remote interpretation: selected text and frame images, including retained "
-        "post descriptions, will be sent to Copilot and consume provider usage. "
+        "Remote interpretation: retained speech, subtitles, and post descriptions "
+        f"can be sent to Copilot and consume provider usage. {visual_disclosure} "
         "Source URLs and links are not fetched.",
         file=sys.stderr,
         flush=True,
@@ -52,7 +67,7 @@ def _interpret_run(
     try:
         output = asyncio.run(
             reinterpret_bundle(
-                run, settings=settings, profile=profile, evidence_scope=evidence_scope
+                run, settings=settings, profile=profile, evidence_scope=effective_scope
             )
         )
     except MediaStageError as error:
@@ -80,11 +95,20 @@ def _extract_run(
     evidence_scope: EvidenceScope,
     tools: MediaTools,
 ) -> int:
+    visual_disclosure = {
+        "targeted": (
+            "Targeted scope can send contact sheets of up to eight selected frames in "
+            "one additional request."
+        ),
+        "text-only": "Text-only scope sends no images.",
+        "multimodal": (
+            "Full multimodal scope can send contact sheets of up to 40 selected frames."
+        ),
+    }[evidence_scope]
     print(
-        f"Remote interpretation scope={evidence_scope}: selected speech/subtitles and any "
-        "supplied post descriptions will be sent to Copilot. Targeted scope may send up to "
-        "eight selected frame images in one additional request. Source URLs and links are not "
-        "fetched.",
+        f"Remote interpretation: scope={evidence_scope}. Selected speech, subtitles, and any "
+        "supplied post descriptions can be sent to Copilot and consume provider usage. "
+        f"{visual_disclosure} Source URLs and links are not fetched.",
         file=sys.stderr,
         flush=True,
     )
@@ -410,7 +434,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument(
             "--description-file", type=Path, help="Optional UTF-8 description file."
         )
-        command.add_argument("--source-url", help="Optional provenance only; never fetched.")
+        command.add_argument(
+            "--source-url", help="Optional provenance URL; does not authorize retrieval."
+        )
     description.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     args = parser.parse_args(argv)
     if args.command == "extract" and args.evidence_scope is None:

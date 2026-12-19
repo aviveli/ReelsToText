@@ -2,9 +2,10 @@
 
 from pathlib import Path
 
-from reels_to_text.agent_state import recovery_agent_state
+from reels_to_text.agent_state import AgentRunRecord, AgentRunRecordV2, recovery_agent_state
 from reels_to_text.attempts import SavedRecommendationReply, TargetedLookupRecord
 from reels_to_text.bundles import (
+    RunManifest,
     append_targeted_frames,
     load_manifest,
     record_analysis_metadata,
@@ -22,6 +23,29 @@ from reels_to_text.models import FrameEvidence, TextEvidence, VisualLookupStatus
 from reels_to_text.profiles import ExtractionProfile
 
 
+def _effective_reinterpret_scope(
+    manifest: RunManifest,
+    state: AgentRunRecord | AgentRunRecordV2 | None,
+    evidence_scope: EvidenceScope | None,
+) -> EvidenceScope | None:
+    if evidence_scope is not None:
+        return evidence_scope
+    if state is not None:
+        return state.effective_scope
+    return manifest.evidence_scope
+
+
+def resolve_reinterpret_scope(
+    run_directory: str | Path,
+    evidence_scope: EvidenceScope | None = None,
+) -> EvidenceScope | None:
+    """Resolve the scope that reinterpretation will use for a retained run."""
+    run = Path(run_directory).resolve()
+    manifest = load_manifest(run)
+    state = recovery_agent_state(run, manifest)
+    return _effective_reinterpret_scope(manifest, state, evidence_scope)
+
+
 async def reinterpret_bundle(
     run_directory: str | Path,
     *,
@@ -35,11 +59,7 @@ async def reinterpret_bundle(
     adapter = CopilotInterpreter(
         settings,
         run / "attempts",
-        evidence_mode=evidence_scope
-        if evidence_scope is not None
-        else state.effective_scope
-        if state is not None
-        else manifest.evidence_scope,
+        evidence_mode=_effective_reinterpret_scope(manifest, state, evidence_scope),
     )
     output = await adapter.extract_recommendations(manifest.bundle, frame_root=run, profile=profile)
     errors = (
@@ -126,18 +146,33 @@ async def extract_bundle(
             text_by_id = {
                 item.id: item for item in manifest.bundle.evidence if isinstance(item, TextEvidence)
             }
-            cues = [
-                TargetedFrameCue(
-                    evidence_id=candidate.cue_refs[0].evidence_id,
-                    candidate_id=candidate.candidate_id,
-                    start_seconds=candidate.cue_refs[0].timestamp_seconds,
-                    end_seconds=candidate.cue_refs[0].timestamp_seconds,
+            cues = []
+            extra_frames = max(0, frame_settings.max_frames - len(candidates))
+            for candidate in candidates:
+                ref = candidate.cue_refs[0]
+                text = text_by_id.get(ref.evidence_id)
+                if text is None:
+                    raise InterpretationError(
+                        "A validated visual candidate lost its timed text cue."
+                    )
+                start = ref.timestamp_seconds
+                end = start
+                # A passage can show the referenced detail after the model's estimated time.
+                if extra_frames and text.end_seconds > start + frame_settings.lag_seconds:
+                    window_start = max(0.0, start - frame_settings.lead_seconds)
+                    sample_span = frame_settings.max_window_seconds - frame_settings.lag_seconds
+                    latest_target = window_start + sample_span
+                    end = max(start, min(text.end_seconds, latest_target, video.duration_seconds))
+                    if end > start:
+                        extra_frames -= 1
+                cues.append(
+                    TargetedFrameCue(
+                        evidence_id=ref.evidence_id,
+                        candidate_id=candidate.candidate_id,
+                        start_seconds=start,
+                        end_seconds=end,
+                    )
                 )
-                for candidate in candidates
-                if candidate.cue_refs[0].evidence_id in text_by_id
-            ]
-            if len(cues) != len(candidates):
-                raise InterpretationError("A validated visual candidate lost its timed text cue.")
             capture = capture_targeted_frames(
                 video,
                 run,
