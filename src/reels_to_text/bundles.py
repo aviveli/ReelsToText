@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path, PureWindowsPath
 from typing import Annotated, Literal
@@ -12,7 +13,15 @@ from pydantic import Field
 from reels_to_text.descriptions import collect_description
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.media import MediaStageError, MediaTools, Stage, probe_video
-from reels_to_text.models import Contract, EvidenceBundle, FrameEvidence, SourceIdentity, Text
+from reels_to_text.models import (
+    Contract,
+    EvidenceBundle,
+    EvidenceScope,
+    FrameEvidence,
+    SourceIdentity,
+    Text,
+    VisualLookupStatus,
+)
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import SubtitleCollection, collect_subtitles
 from reels_to_text.workspace import new_run, source_identity
@@ -77,7 +86,7 @@ class TemporaryMedia(Contract):
 
 class CollectionMetadata(Contract):
     frame_settings: FrameSamplingSettings
-    frame_mode: Literal["interval", "multimodal", "legacy_unknown"] = "legacy_unknown"
+    frame_mode: Literal["none", "interval", "multimodal", "legacy_unknown"] = "legacy_unknown"
     visual_provenance: VisualProvenance | None = None
     speech: SpeechMetadata
     embedded_subtitles: SubtitleMetadata
@@ -98,6 +107,8 @@ class RunManifest(Contract):
     manifest_version: int = Field(default=1, ge=1, le=1)
     bundle: EvidenceBundle
     collection: CollectionMetadata | None = None
+    evidence_scope: EvidenceScope | None = None
+    visual_lookup_status: VisualLookupStatus | None = None
 
 
 def _frame_path(root: Path, relative: str) -> Path:
@@ -138,6 +149,46 @@ def write_manifest(run: Path, manifest: RunManifest) -> None:
         raise MediaStageError(
             "storage", f"Cannot commit evidence manifest; partial run remains at {run}: {error}"
         ) from error
+
+
+def _replace_manifest(run: Path, manifest: RunManifest) -> None:
+    target = run / "manifest.json"
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            prefix=".manifest.",
+            suffix=".pending",
+            dir=run,
+            delete=False,
+        ) as stream:
+            stream.write(manifest.model_dump_json(indent=2))
+            stream.flush()
+            os.fsync(stream.fileno())
+        Path(stream.name).replace(target)
+    except OSError as error:
+        raise MediaStageError(
+            "storage", f"Cannot update retained evidence manifest at {target}."
+        ) from error
+
+
+def record_analysis_metadata(
+    run_directory: str | Path,
+    *,
+    evidence_scope: EvidenceScope,
+    visual_lookup_status: VisualLookupStatus,
+) -> RunManifest:
+    run = Path(run_directory).resolve(strict=True)
+    manifest = load_manifest(run)
+    updated = manifest.model_copy(
+        update={
+            "evidence_scope": evidence_scope,
+            "visual_lookup_status": visual_lookup_status,
+        }
+    )
+    _replace_manifest(run, updated)
+    return updated
 
 
 def save_bundle(
@@ -204,6 +255,26 @@ def load_bundle(run_directory: str | Path) -> EvidenceBundle:
     return load_manifest(run_directory).bundle
 
 
+def append_targeted_frames(run_directory: str | Path, frames: list[FrameEvidence]) -> RunManifest:
+    """Atomically retain one bounded visual batch without replacing prior evidence."""
+    run = Path(run_directory).resolve(strict=True)
+    if not frames:
+        return load_manifest(run)
+    manifest = load_manifest(run)
+    existing_ids = {item.id for item in manifest.bundle.evidence}
+    if any(item.id in existing_ids for item in frames):
+        raise MediaStageError(
+            "storage", "Targeted frame identifiers collide with retained evidence."
+        )
+    bundle = manifest.bundle.model_copy(
+        deep=True, update={"evidence": [*manifest.bundle.evidence, *frames]}
+    )
+    updated = manifest.model_copy(update={"bundle": bundle})
+    _check_frames(run, bundle)
+    _replace_manifest(run, updated)
+    return updated
+
+
 def _speech_routing(subtitles: SubtitleCollection, speech_status: str) -> tuple[str, str]:
     tracks = (subtitles.embedded, subtitles.supplied)
     if any(track.status == "collected" and track.evidence for track in tracks):
@@ -234,7 +305,7 @@ def collect_evidence(
     description_file: str | Path | None = None,
     source_url: str | None = None,
     request_subtitle_lookup: bool = False,
-    frame_mode: Literal["interval", "multimodal"] = "interval",
+    frame_mode: Literal["none", "interval", "multimodal"] = "interval",
     zakira_settings: ZakiraSettings | None = None,
 ) -> Path:
     """Collect all evidence before committing a manifest; no interpretation or cleanup."""
@@ -273,12 +344,18 @@ def collect_evidence(
             visual = collect_zakira_frames(video, run, binding, timeout=tools.timeout_seconds)
             frames = visual.evidence
             visual_provenance = visual.provenance
-        else:
+        elif frame_mode == "interval":
             if zakira_settings is not None:
                 raise MediaStageError(
                     "configuration", "Zakira settings require frame_mode='multimodal'."
                 )
             frames = sample_frames(video, run, tools=tools, settings=frame_settings)
+        else:
+            if zakira_settings is not None:
+                raise MediaStageError(
+                    "configuration", "Zakira settings require frame_mode='multimodal'."
+                )
+            frames = []
         timings["frames"] = time.perf_counter() - started
         started = time.perf_counter()
         speech = transcribe_video(video, run, settings=speech_settings, tools=tools)

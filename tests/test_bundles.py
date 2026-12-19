@@ -91,6 +91,41 @@ def test_round_trip_retains_text_provenance_and_frame_bytes_without_originals(
     network.assert_not_called()
 
 
+def test_collection_can_retain_text_without_sampling_any_frames(collected, tmp_path, monkeypatch):
+    _, _, inputs = collected
+    source = inputs[0]
+    video = ProbedVideo(source, 2.0, 0, ())
+    subtitles = SubtitleCollection(
+        embedded=SubtitleTrackResult(status="absent"),
+        supplied=SubtitleTrackResult(status="absent"),
+    )
+    speech_settings = TranscriptionSettings(model="unused-local-model")
+    monkeypatch.setattr("reels_to_text.bundles.probe_video", lambda *_args, **_kwargs: video)
+    monkeypatch.setattr(
+        "reels_to_text.bundles.collect_subtitles",
+        lambda *_args, **_kwargs: subtitles,
+    )
+    monkeypatch.setattr(
+        "reels_to_text.bundles.transcribe_video",
+        lambda *_args, **_kwargs: TranscriptionResult(
+            status="no_audio", evidence=[], settings=speech_settings, elapsed_seconds=0.0
+        ),
+    )
+    monkeypatch.setattr(
+        "reels_to_text.bundles.sample_frames",
+        lambda *_args, **_kwargs: pytest.fail("No frame sampling is allowed in this mode."),
+    )
+    run = collect_evidence(
+        source,
+        tmp_path / "runs",
+        speech_settings=speech_settings,
+        frame_mode="none",
+    )
+    manifest = load_manifest(run)
+    assert not any(isinstance(item, FrameEvidence) for item in manifest.bundle.evidence)
+    assert manifest.collection.frame_mode == "none"
+
+
 def test_unique_runs_never_replace_prior_evidence(collected, tmp_path):
     bundle, frames, _ = collected
     first = save_bundle(bundle, tmp_path / "runs", frame_root=frames)

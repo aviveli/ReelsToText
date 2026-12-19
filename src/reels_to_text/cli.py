@@ -16,9 +16,9 @@ from reels_to_text.attempts import SavedRecommendationReply
 from reels_to_text.bundles import collect_evidence, load_manifest
 from reels_to_text.copilot_adapter import DEFAULT_COPILOT_MODEL, CopilotSettings
 from reels_to_text.descriptions import collect_description
-from reels_to_text.extraction import reinterpret_bundle
+from reels_to_text.extraction import extract_bundle, reinterpret_bundle
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
-from reels_to_text.interpretation import InterpretationError
+from reels_to_text.interpretation import EvidenceScope, InterpretationError
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
 from reels_to_text.models import FrameEvidence, PostDescriptionEvidence
 from reels_to_text.profiles import ExtractionProfile, load_profile
@@ -36,7 +36,12 @@ def _positive_timeout(value: str) -> float:
     return timeout
 
 
-def _interpret_run(run: Path, settings: CopilotSettings, profile: ExtractionProfile) -> int:
+def _interpret_run(
+    run: Path,
+    settings: CopilotSettings,
+    profile: ExtractionProfile,
+    evidence_scope: EvidenceScope | None = None,
+) -> int:
     print(
         "Remote interpretation: selected text and frame images, including retained "
         "post descriptions, will be sent to Copilot and consume provider usage. "
@@ -45,7 +50,55 @@ def _interpret_run(run: Path, settings: CopilotSettings, profile: ExtractionProf
         flush=True,
     )
     try:
-        output = asyncio.run(reinterpret_bundle(run, settings=settings, profile=profile))
+        output = asyncio.run(
+            reinterpret_bundle(
+                run, settings=settings, profile=profile, evidence_scope=evidence_scope
+            )
+        )
+    except MediaStageError as error:
+        print(
+            f"Evidence loading failed at {error} "
+            f"Any temporary media remains under {run / 'temporary-media'}.",
+            file=sys.stderr,
+        )
+        return 1
+    except InterpretationError as error:
+        print(
+            f"Interpretation failed: {error} Evidence run remains at {run}; "
+            f"any temporary media remains under {run / 'temporary-media'}.",
+            file=sys.stderr,
+        )
+        return 1
+    return _report_saved_reply(output)
+
+
+def _extract_run(
+    run: Path,
+    source_video: Path,
+    settings: CopilotSettings,
+    profile: ExtractionProfile,
+    evidence_scope: EvidenceScope,
+    tools: MediaTools,
+) -> int:
+    print(
+        f"Remote interpretation scope={evidence_scope}: selected speech/subtitles and any "
+        "supplied post descriptions will be sent to Copilot. Targeted scope may send up to "
+        "eight selected frame images in one additional request. Source URLs and links are not "
+        "fetched.",
+        file=sys.stderr,
+        flush=True,
+    )
+    try:
+        output = asyncio.run(
+            extract_bundle(
+                run,
+                source_video,
+                settings=settings,
+                profile=profile,
+                evidence_scope=evidence_scope,
+                tools=tools,
+            )
+        )
     except MediaStageError as error:
         print(
             f"Evidence loading failed at {error} "
@@ -287,6 +340,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             default="travel",
             help="travel, restaurants, or a local UTF-8 JSON profile.",
         )
+    for command in (extract, reinterpret):
+        command.add_argument(
+            "--evidence-scope",
+            choices=["targeted", "text-only", "multimodal"],
+            default=None,
+            help=(
+                "targeted text-first lookup, text-only interpretation, or full multimodal "
+                "interpretation; reinterpret defaults to the retained legacy scope."
+            ),
+        )
     inspect = commands.add_parser(
         "inspect-bundle", help="Inspect retained evidence without original inputs or model calls."
     )
@@ -308,9 +371,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     for command in (collect, extract):
         command.add_argument(
             "--frame-mode",
-            choices=["interval", "multimodal"],
-            default="interval",
-            help="Use interval sampling or explicit Zakira scenes plus decoded boundary frames.",
+            choices=["none", "interval", "multimodal"],
+            default="interval" if command is collect else None,
+            help=(
+                "Use no frames, interval sampling, or explicit Zakira scenes plus decoded "
+                "boundary frames."
+            ),
         )
         command.add_argument("--zakira-executable", type=Path)
         command.add_argument("--zakira-ffmpeg", type=Path)
@@ -347,12 +413,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--source-url", help="Optional provenance only; never fetched.")
     description.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     args = parser.parse_args(argv)
+    if args.command == "extract" and args.evidence_scope is None:
+        args.evidence_scope = "targeted"
+    if args.command == "extract" and args.frame_mode is None:
+        args.frame_mode = (
+            "none"
+            if args.evidence_scope in {"targeted", "text-only"}
+            else "multimodal"
+            if args.evidence_scope == "multimodal"
+            else "interval"
+        )
     if (
         args.command in ("collect-evidence", "extract")
         and args.lookup_subtitles
         and not args.source_url
     ):
         parser.error("--lookup-subtitles requires --source-url for the intended source.")
+    if (
+        args.command == "extract"
+        and args.evidence_scope == "multimodal"
+        and args.frame_mode != "multimodal"
+    ):
+        parser.error("Full multimodal extraction requires --frame-mode multimodal (Zakira).")
+    if (
+        args.command == "extract"
+        and args.evidence_scope == "targeted"
+        and args.frame_mode != "none"
+    ):
+        parser.error(
+            "Targeted extraction cannot use full interval sampling; use the targeted pass."
+        )
+    if (
+        args.command == "extract"
+        and args.evidence_scope == "text-only"
+        and args.frame_mode != "none"
+    ):
+        parser.error("Text-only extraction cannot collect frames; use --frame-mode none.")
     if args.command == "agent-extract":
         return _agent_extract(args, parser)
     copilot_settings = None
@@ -374,7 +470,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
     if args.command == "reinterpret":
         assert copilot_settings is not None and profile is not None
-        return _interpret_run(args.run_directory, copilot_settings, profile)
+        return _interpret_run(args.run_directory, copilot_settings, profile, args.evidence_scope)
     if args.command == "inspect-bundle":
         try:
             manifest = load_manifest(args.run_directory)
@@ -492,9 +588,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                         file=sys.stderr,
                     )
                 if args.command == "extract":
-                    assert copilot_settings is not None and profile is not None
+                    assert (
+                        copilot_settings is not None
+                        and profile is not None
+                        and args.evidence_scope is not None
+                    )
                     print(f"Evidence bundle saved at {run}.", file=sys.stderr)
-                    return _interpret_run(run, copilot_settings, profile)
+                    return _extract_run(
+                        run,
+                        args.video,
+                        copilot_settings,
+                        profile,
+                        args.evidence_scope,
+                        tools,
+                    )
                 print(f"Evidence bundle saved at {run}.")
                 print(
                     "Evidence only: no interpretation was requested; use reinterpret to continue."

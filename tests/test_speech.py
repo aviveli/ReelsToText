@@ -109,6 +109,29 @@ def test_existing_temporary_media_is_never_overwritten(video, settings, tmp_path
     worker.assert_not_called()
 
 
+def test_zakira_workspace_can_be_shared_with_speech(video, settings, tmp_path, monkeypatch):
+    directory = tmp_path / "temporary-media"
+    zakira_input = directory / "zakira-input"
+    zakira_input.mkdir(parents=True)
+    staged_video = zakira_input / "source.mkv"
+    staged_video.write_bytes(b"owned staged video")
+
+    def extract(_video, audio_directory, _tools):
+        assert audio_directory == directory
+        audio = audio_directory / "audio.wav"
+        audio.write_bytes(b"owned audio")
+        return audio
+
+    monkeypatch.setattr("reels_to_text.speech._extract_audio", extract)
+    monkeypatch.setattr("reels_to_text.speech._recognize", Mock(return_value=recognized()))
+
+    result = transcribe_video(video, tmp_path, settings=settings)
+
+    assert result.status == "transcribed"
+    assert result.temporary_audio_path.read_bytes() == b"owned audio"
+    assert staged_video.read_bytes() == b"owned staged video"
+
+
 @pytest.mark.parametrize("kind", ["audio", "recognizer", "invalid_time", "invalid_kind"])
 def test_stage_failures_never_become_silence(kind, video, settings, tmp_path, monkeypatch):
     extract = Mock(return_value=tmp_path / "audio.wav")

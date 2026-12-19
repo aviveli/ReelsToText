@@ -174,7 +174,26 @@ def transcribe_video(
     try:
         directory = Path(output_directory).resolve() / "temporary-media"
         directory.parent.mkdir(parents=True, exist_ok=True)
-        directory.mkdir()
+        try:
+            directory.mkdir()
+        except FileExistsError:
+            zakira_input = directory / "zakira-input"
+            staged_video = zakira_input / "source.mkv"
+            speech_artifacts = [
+                directory / "audio.wav",
+                directory / "speech-request.json",
+                directory / "speech-response.json",
+            ]
+            if (
+                directory.is_symlink()
+                or not directory.is_dir()
+                or zakira_input.is_symlink()
+                or not zakira_input.is_dir()
+                or staged_video.is_symlink()
+                or not staged_video.is_file()
+                or any(path.exists() or path.is_symlink() for path in speech_artifacts)
+            ):
+                raise
     except (OSError, ValueError) as error:
         raise MediaStageError(
             "audio",

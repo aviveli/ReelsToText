@@ -89,7 +89,7 @@ def test_cleanup_only_after_durable_success_preserves_inputs_and_evidence(
     bundle = load_manifest(run).bundle
 
     class Adapter:
-        def __init__(self, settings, output):
+        def __init__(self, settings, output, **_kwargs):
             self.output = output
 
         async def extract_recommendations(self, bundle, *, frame_root, profile):
@@ -143,6 +143,10 @@ def test_cleanup_only_after_durable_success_preserves_inputs_and_evidence(
             str(run.parent),
             "--model",
             "local-model",
+            "--evidence-scope",
+            "text-only",
+            "--frame-mode",
+            "none",
         ]
     assert main([*arguments, "--copilot-home", str(run.parent)]) == 0
     console = capsys.readouterr()
@@ -152,7 +156,15 @@ def test_cleanup_only_after_durable_success_preserves_inputs_and_evidence(
     assert not (run / "temporary-media" / "video.mp4").exists()
     for name in ("speech-request.json", "speech-response.json", "unregistered.mp4"):
         assert (run / "temporary-media" / name).exists()
-    assert all(path.read_bytes() == raw for path, raw in protected.items())
+    assert all(
+        path.read_bytes() == raw
+        for path, raw in protected.items()
+        if command != "extract" or path.name != "manifest.json"
+    )
+    if command == "extract":
+        manifest = load_manifest(run)
+        assert manifest.evidence_scope == "text-only"
+        assert manifest.bundle == bundle
     assert load_manifest(run).bundle == bundle
     assert cleanup_media(run, load_manifest(run)) == []
 
@@ -165,7 +177,7 @@ def test_failed_interpretation_or_storage_preserves_media_and_discloses_location
     import reels_to_text.attempts as storage
 
     class Adapter:
-        def __init__(self, settings, output):
+        def __init__(self, settings, output, **_kwargs):
             self.output = output
 
         async def extract_recommendations(self, bundle, *, frame_root, profile):
@@ -206,7 +218,7 @@ def test_cleanup_failure_keeps_success_and_reports_separately(workspace, monkeyp
     run, protected = workspace
 
     class Adapter:
-        def __init__(self, settings, output):
+        def __init__(self, settings, output, **_kwargs):
             self.output = output
 
         async def extract_recommendations(self, bundle, *, frame_root, profile):

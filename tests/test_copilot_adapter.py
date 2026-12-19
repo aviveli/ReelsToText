@@ -14,10 +14,12 @@ from PIL import Image
 from pydantic import ValidationError
 
 from reels_to_text.attempts import AttemptRecord, AttemptStorageError
-from reels_to_text.bundles import load_manifest, save_bundle
+from reels_to_text.bundles import load_manifest, record_analysis_metadata, save_bundle
 from reels_to_text.cli import main
 from reels_to_text.contact_sheets import PreparationError
 from reels_to_text.copilot_adapter import CopilotInterpreter, CopilotSettings, _response_schema
+from reels_to_text.extraction import extract_bundle
+from reels_to_text.frames import TargetedFrameCollection, TargetedFrameMapping
 from reels_to_text.interpretation import (
     ContactSheet,
     InterpretationError,
@@ -25,7 +27,13 @@ from reels_to_text.interpretation import (
     ResultValidationError,
 )
 from reels_to_text.media import MediaTools
-from reels_to_text.models import EvidenceBundle, EvidenceReference, ExtractionResult, TextEvidence
+from reels_to_text.models import (
+    EvidenceBundle,
+    EvidenceReference,
+    ExtractionResult,
+    FrameEvidence,
+    TextEvidence,
+)
 from reels_to_text.profiles import ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError
 
@@ -199,39 +207,323 @@ def test_agent_transport_failure_is_not_retried(sdk, tmp_path, evidence_request)
     assert not (attempt / "reply.txt").exists()
 
 
-def test_text_scope_rejects_citation_to_excluded_frame(sdk, retained_bundle, tmp_path):
+@pytest.mark.parametrize("scope", ["text-supported", "text-only", "targeted"])
+def test_text_scope_rejects_citation_to_excluded_frame(sdk, retained_bundle, tmp_path, scope):
     root, bundle = retained_bundle
-    sdk.effects = [
-        lambda *args, **kwargs: SimpleNamespace(
-            data=SimpleNamespace(
-                content=json.dumps(
-                    {
-                        "schema_version": 2,
-                        "recommendations": [
-                            {
-                                "name": "Synthetic",
-                                "category": "cafe",
-                                "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
-                                "evidence_refs": [
-                                    {"evidence_id": "frame-001", "timestamp_seconds": 0.0}
-                                ],
-                            }
-                        ],
-                    }
-                )
-            )
-        )
-    ]
+    raw = json.dumps(
+        {
+            "schema_version": 2,
+            "recommendations": [
+                {
+                    "name": "Synthetic",
+                    "category": "cafe",
+                    "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
+                    "evidence_refs": [{"evidence_id": "frame-001", "timestamp_seconds": 0.0}],
+                }
+            ],
+        }
+    )
+    if scope == "targeted":
+        raw = json.dumps({"draft": json.loads(raw), "gap_candidates": []})
+    sdk.effects = [lambda *_args, **_kwargs: SimpleNamespace(data=SimpleNamespace(content=raw))]
     adapter = CopilotInterpreter(
         CopilotSettings(home=str(tmp_path)),
         tmp_path / "attempts",
-        evidence_mode="text-supported",
+        evidence_mode=scope,
         transport_retries=0,
     )
     with pytest.raises(ResultValidationError, match="Unknown evidence"):
         asyncio.run(adapter.extract_recommendations(bundle, frame_root=root))
     assert len(sdk.sessions) == 1
     assert not list(adapter.output_directory.glob("*\\reply.txt"))
+
+
+@pytest.mark.parametrize("scope", ["targeted", "text-only"])
+def test_text_scopes_exclude_frames_ids_sheets_and_mappings(sdk, retained_bundle, tmp_path, scope):
+    root, bundle = retained_bundle
+    before = bundle.model_dump_json()
+    adapter = CopilotInterpreter(
+        CopilotSettings(home=str(tmp_path), evidence_matching=True),
+        tmp_path / "scoped-attempts",
+        evidence_mode=scope,
+    )
+    if scope == "targeted":
+        sdk.effects = [
+            lambda *_args, **_kwargs: SimpleNamespace(
+                data=SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "draft": {"schema_version": 2, "recommendations": []},
+                            "gap_candidates": [],
+                        }
+                    )
+                )
+            )
+        ]
+    saved = asyncio.run(adapter.extract_recommendations(bundle, frame_root=root))
+    payload = json.loads(sdk.sessions[0].send_and_wait.call_args.args[0])
+    assert payload["contact_sheets"] == []
+    assert "frame_text_temporal_index" not in payload
+    assert sdk.sessions[0].send_and_wait.call_args.kwargs["attachments"] == []
+    assert all(f"frame-{index:03d}" not in json.dumps(payload) for index in range(40))
+    if scope == "targeted":
+        assert "targeted_visual_gap_request" in payload
+        response_schema = sdk.sessions[0].send_and_wait.call_args.kwargs["response_schema"]
+        assert set(response_schema["properties"]) == {"draft", "gap_candidates"}
+    assert bundle.model_dump_json() == before
+    record = json.loads((saved.attempt_directory / "attempt.json").read_text("utf-8"))
+    assert record["evidence_mode"] == scope
+    if scope == "targeted":
+        assert record["visual_lookup_status"] == "not_searched"
+        assert "לא בוצע חיפוש חזותי" in saved.reply_he
+
+
+def _saved_targeted_text_run(tmp_path):
+    source = {
+        "path": r"C:\videos\synthetic-source.mp4",
+        "sha256": "a" * 64,
+    }
+    bundle = EvidenceBundle.model_validate(
+        {
+            "schema_version": 2,
+            "source": source,
+            "duration_seconds": 10.0,
+            "evidence": [
+                {
+                    "id": "speech-1",
+                    "kind": "speech",
+                    "start_seconds": 1.0,
+                    "end_seconds": 2.0,
+                    "text": "Exit A is the pickup point.",
+                }
+            ],
+        }
+    )
+    frame_root = tmp_path / "empty-frame-root"
+    frame_root.mkdir()
+    return save_bundle(bundle, tmp_path / "runs", frame_root=frame_root)
+
+
+def _targeted_draft_response(*, candidate=True):
+    recommendation = {
+        "name": "Taxi",
+        "category": "transport",
+        "description_he": "\u05e0\u05e7\u05d5\u05d3\u05ea \u05d0\u05d9\u05e1\u05d5\u05e3",
+        "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.5}],
+    }
+    candidates = (
+        [
+            {
+                "candidate_id": "gap-001",
+                "question": "Which exit sign shows the pickup point?",
+                "subject_hint": "Exit A",
+                "recommendation_index": 1,
+                "missing_detail_label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
+                "cue_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.5}],
+            }
+        ]
+        if candidate
+        else []
+    )
+    return json.dumps(
+        {
+            "draft": {"schema_version": 2, "recommendations": [recommendation]},
+            "gap_candidates": candidates,
+        }
+    )
+
+
+def _fake_targeted_capture(output_directory, cues):
+    assert len(cues) == 1
+    directory = output_directory / "targeted-frames"
+    directory.mkdir()
+    Image.new("RGB", (64, 64), "white").save(directory / "frame-001.jpg", format="JPEG")
+    frame = FrameEvidence(
+        id="targeted-frame-001",
+        kind="frame",
+        timestamp_seconds=1.5,
+        path=r"targeted-frames\frame-001.jpg",
+    )
+    mapping = TargetedFrameMapping(
+        frame_id=frame.id,
+        cue_id="speech-1",
+        candidate_id=cues[0].candidate_id,
+        requested_timestamp_seconds=1.5,
+        actual_timestamp_seconds=1.5,
+        window_start_seconds=0.5,
+        window_end_seconds=2.5,
+    )
+    return TargetedFrameCollection(evidence=[frame], mappings=[mapping])
+
+
+def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
+    sdk, monkeypatch, tmp_path
+):
+    run_directory = _saved_targeted_text_run(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    sdk.effects = [
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=SimpleNamespace(content=_targeted_draft_response())
+        ),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "resolutions": [
+                            {
+                                "candidate_id": "gap-001",
+                                "answer_he": "Exit A",
+                                "evidence_refs": [
+                                    {
+                                        "evidence_id": "targeted-frame-001",
+                                        "timestamp_seconds": 1.5,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                )
+            )
+        ),
+    ]
+    monkeypatch.setattr(
+        "reels_to_text.extraction.probe_video", lambda *_args, **_kwargs: SimpleNamespace()
+    )
+    capture_calls = []
+
+    def capture(_video, output_directory, cues, **_kwargs):
+        capture_calls.append(cues)
+        return _fake_targeted_capture(output_directory, cues)
+
+    monkeypatch.setattr("reels_to_text.extraction.capture_targeted_frames", capture)
+    monkeypatch.setattr(
+        "reels_to_text.extraction.sample_frames",
+        lambda *_args, **_kwargs: pytest.fail("Targeted scope must not sample the full video."),
+        raising=False,
+    )
+    output = asyncio.run(
+        extract_bundle(
+            run_directory,
+            tmp_path / "source.mp4",
+            settings=CopilotSettings(home=str(home)),
+            evidence_scope="targeted",
+            tools=MediaTools(),
+        )
+    )
+    assert len(sdk.sessions) == 2
+    assert len(capture_calls) == 1
+    first_prompt, second_prompt = (
+        json.loads(session.send_and_wait.call_args.args[0]) for session in sdk.sessions
+    )
+    assert first_prompt["contact_sheets"] == []
+    assert "targeted_visual_gap_request" in first_prompt
+    assert "targeted_visual_follow_up" in second_prompt
+    assert output.result.recommendations[0].details[-1].value == "Exit A"
+    manifest = load_manifest(run_directory)
+    assert len(manifest.bundle.evidence) == 2
+    assert manifest.evidence_scope == "targeted"
+    assert manifest.visual_lookup_status == "match"
+    lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
+    assert lookup["status"] == "match"
+    assert lookup["mappings"][0]["candidate_id"] == "gap-001"
+
+
+def test_targeted_extraction_keeps_text_draft_when_visual_request_fails(sdk, monkeypatch, tmp_path):
+    run_directory = _saved_targeted_text_run(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    sdk.effects = [
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=SimpleNamespace(content=_targeted_draft_response())
+        ),
+        ConnectionError("Synthetic visual transport loss"),
+    ]
+    monkeypatch.setattr(
+        "reels_to_text.extraction.probe_video", lambda *_args, **_kwargs: SimpleNamespace()
+    )
+    monkeypatch.setattr(
+        "reels_to_text.extraction.capture_targeted_frames",
+        lambda _video, output_directory, cues, **_kwargs: _fake_targeted_capture(
+            output_directory, cues
+        ),
+    )
+    output = asyncio.run(
+        extract_bundle(
+            run_directory,
+            tmp_path / "source.mp4",
+            settings=CopilotSettings(home=str(home)),
+            evidence_scope="targeted",
+            tools=MediaTools(),
+        )
+    )
+    assert len(sdk.sessions) == 2
+    assert output.result.recommendations[0].name == "Taxi"
+    assert output.result.recommendations[0].details == []
+    assert output.operational_errors
+    record = json.loads((output.attempt_directory / "attempt.json").read_text("utf-8"))
+    assert record["visual_lookup_status"] == "failed"
+    manifest = load_manifest(run_directory)
+    assert manifest.visual_lookup_status == "failed"
+    assert "נכשלה" in output.reply_he
+
+
+def test_targeted_complete_text_does_not_probe_or_capture_frames(sdk, monkeypatch, tmp_path):
+    run_directory = _saved_targeted_text_run(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    sdk.effects = [
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=SimpleNamespace(content=_targeted_draft_response(candidate=False))
+        )
+    ]
+    monkeypatch.setattr(
+        "reels_to_text.extraction.probe_video",
+        lambda *_args, **_kwargs: pytest.fail("No frame search should start."),
+    )
+    monkeypatch.setattr(
+        "reels_to_text.extraction.capture_targeted_frames",
+        lambda *_args, **_kwargs: pytest.fail("No frame capture should start."),
+    )
+    output = asyncio.run(
+        extract_bundle(
+            run_directory,
+            tmp_path / "source.mp4",
+            settings=CopilotSettings(home=str(home)),
+            evidence_scope="targeted",
+            tools=MediaTools(),
+        )
+    )
+    assert len(sdk.sessions) == 1
+    assert "לא בוצע חיפוש חזותי" in output.reply_he
+    assert (
+        json.loads((output.attempt_directory / "attempt.json").read_text())["visual_lookup_status"]
+        == "not_searched"
+    )
+
+
+def test_explicit_multimodal_scope_sends_every_retained_frame(sdk, retained_bundle, tmp_path):
+    root, bundle = retained_bundle
+    original = bundle.model_dump_json()
+    adapter = CopilotInterpreter(
+        CopilotSettings(home=str(tmp_path)),
+        tmp_path / "multimodal-attempts",
+        evidence_mode="multimodal",
+    )
+    output = asyncio.run(adapter.extract_recommendations(bundle, frame_root=root))
+    payload = json.loads(sdk.sessions[0].send_and_wait.call_args.args[0])
+    references = [
+        ref for sheet in payload["contact_sheets"] for ref in sheet["tiles_in_row_major_order"]
+    ]
+    assert [ref["evidence_id"] for ref in references] == [
+        f"frame-{index:03d}" for index in range(40)
+    ]
+    assert len(sdk.sessions[0].send_and_wait.call_args.kwargs["attachments"]) == 5
+    assert "במודל חזותי מלא" in output.reply_he
+    record = json.loads((output.attempt_directory / "attempt.json").read_text("utf-8"))
+    assert record["evidence_mode"] == "multimodal"
+    assert record["visual_lookup_status"] == "not_applicable"
+    assert bundle.model_dump_json() == original
 
 
 def test_fresh_isolated_session_denies_tools_and_context_and_retains_sheets(
@@ -302,6 +594,75 @@ def test_fresh_isolated_session_denies_tools_and_context_and_retains_sheets(
             {"evidence_id": "frame-1", "timestamp_seconds": 1.5}
         ]
         assert str(tmp_path) not in json.dumps(mapping)
+
+
+def test_reinterpret_scope_override_reads_retained_bundle_and_preserves_earlier_attempt(
+    sdk, retained_bundle, tmp_path
+):
+    from reels_to_text.extraction import reinterpret_bundle
+
+    frame_root, bundle = retained_bundle
+    run_directory = save_bundle(bundle, tmp_path / "runs", frame_root=frame_root)
+    manifest_before = (run_directory / "manifest.json").read_bytes()
+    full = CopilotInterpreter(
+        CopilotSettings(home=str(tmp_path)),
+        run_directory / "attempts",
+        evidence_mode="multimodal",
+    )
+    first = asyncio.run(full.extract_recommendations(bundle, frame_root=run_directory))
+    earlier_files = {path.name: path.read_bytes() for path in first.attempt_directory.iterdir()}
+
+    revised = asyncio.run(
+        reinterpret_bundle(
+            run_directory,
+            settings=CopilotSettings(home=str(tmp_path)),
+            evidence_scope="text-only",
+        )
+    )
+    latest = json.loads(sdk.sessions[1].send_and_wait.call_args.args[0])
+    assert latest["contact_sheets"] == []
+    assert sdk.sessions[1].send_and_wait.call_args.kwargs["attachments"] == []
+    assert (run_directory / "manifest.json").read_bytes() == manifest_before
+    assert earlier_files == {
+        path.name: path.read_bytes() for path in first.attempt_directory.iterdir()
+    }
+    record = json.loads((revised.attempt_directory / "attempt.json").read_text("utf-8"))
+    assert record["evidence_mode"] == "text-only"
+    assert first.attempt_directory != revised.attempt_directory
+
+
+def test_reinterpretation_defaults_to_retained_scope_without_new_visual_search(
+    sdk, retained_bundle, tmp_path
+):
+    from reels_to_text.extraction import reinterpret_bundle
+
+    frame_root, bundle = retained_bundle
+    run_directory = save_bundle(bundle, tmp_path / "runs", frame_root=frame_root)
+    record_analysis_metadata(run_directory, evidence_scope="targeted", visual_lookup_status="match")
+    manifest_before = (run_directory / "manifest.json").read_bytes()
+    home = tmp_path / "home"
+    home.mkdir()
+    sdk.effects = [
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "draft": {"schema_version": 2, "recommendations": []},
+                        "gap_candidates": [],
+                    }
+                )
+            )
+        )
+    ]
+    output = asyncio.run(
+        reinterpret_bundle(run_directory, settings=CopilotSettings(home=str(home)))
+    )
+    prompt = json.loads(sdk.sessions[0].send_and_wait.call_args.args[0])
+    record = json.loads((output.attempt_directory / "attempt.json").read_text("utf-8"))
+    assert prompt["contact_sheets"] == []
+    assert record["evidence_mode"] == "targeted"
+    assert record["visual_lookup_status"] == "not_searched"
+    assert (run_directory / "manifest.json").read_bytes() == manifest_before
 
 
 @pytest.fixture
@@ -1156,7 +1517,17 @@ def test_provider_schema_simplification_keeps_shape_and_local_contract_unchanged
 
     def check(node):
         if isinstance(node, dict):
-            assert not {"minimum", "maximum", "minLength", "default"} & node.keys()
+            assert (
+                not {
+                    "minimum",
+                    "maximum",
+                    "minLength",
+                    "minItems",
+                    "maxItems",
+                    "default",
+                }
+                & node.keys()
+            )
             if node.get("type") == "object":
                 assert node["additionalProperties"] is False
                 assert set(node["required"]) == set(node["properties"])
@@ -1167,7 +1538,15 @@ def test_provider_schema_simplification_keeps_shape_and_local_contract_unchanged
                 check(item)
 
     check(schema)
-    assert schema["required"] == ["schema_version", "recommendations"]
+    check(_response_schema(targeted=True))
+    check(_response_schema(visual_pass=True))
+    assert schema["required"] == [
+        "schema_version",
+        "recommendations",
+        "summary_he",
+        "summary_evidence_refs",
+        "cautions",
+    ]
     citation = schema["$defs"]["EvidenceReference"]
     assert citation["required"] == ["evidence_id", "timestamp_seconds"]
     assert citation["additionalProperties"] is False
@@ -1197,7 +1576,7 @@ def test_simplified_provider_schema_still_validates_full_local_constraints(
     elif invalid == "blank_text":
         raw["recommendations"][0]["description_he"] = ""
     else:
-        raw["schema_version"] = 3
+        raw["schema_version"] = 4
 
     async def respond(*_args, **_kwargs):
         return SimpleNamespace(data=SimpleNamespace(content=json.dumps(raw)))

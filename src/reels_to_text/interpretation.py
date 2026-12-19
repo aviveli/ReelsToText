@@ -1,23 +1,29 @@
 """Provider-independent interpretation input and result validation."""
 
+import json
 from math import isclose
 from typing import Literal, Protocol, Self
 
 from pydantic import Field, ValidationError, model_validator
 
 from reels_to_text.models import (
+    Citation,
     Contract,
     DescriptionText,
     Duration,
     EvidenceBundle,
     EvidenceReference,
+    EvidenceScope,
     ExtractionResult,
     FrameEvidence,
     PostDescriptionEvidence,
+    RecommendationDetail,
     Text,
     TextEvidence,
     UntimedEvidenceReference,
 )
+
+TEXT_ONLY_SCOPES = frozenset({"text-only", "text-supported"})
 
 
 def interpretation_instructions(*, evidence_matching: bool = False) -> str:
@@ -105,8 +111,21 @@ def interpretation_instructions(*, evidence_matching: bool = False) -> str:
         "Write description_he, label_he, and uncertainty_notes in readable Hebrew, including "
         "source attribution in Hebrew; preserve source spellings in names and evidenced values. "
         "Identify description-supported claims as supplied post-description claims, not as "
-        "spoken or shown in the video. "
-        "Return only structured JSON matching the requested result schema, using schema_version 2. "
+        "spoken or shown in the video. Preserve one actionable procedure as one pick, with its "
+        "steps and alternatives grouped as details; keep warnings in the separate cautions list. "
+        "Keep distinct products as distinct picks, attach each product's claims only to that "
+        "product, and keep a separately recommended shop distinct from its products. "
+        "Return only structured JSON matching the requested result schema, using schema_version 3. "
+        "Include a concise Hebrew per-reel summary with supporting evidence_refs and separate "
+        "evidence-cited cautions. In the initial targeted request, return one JSON object with "
+        "`draft` and `gap_candidates`; the draft must use text/description evidence only. "
+        "Propose only a specific, actionable visual question that can change what the reader "
+        "does, with a subject hint present in a cited timed speech/subtitle cue. Do not propose "
+        "generic searches or questions already answered by the text. Return an empty candidate "
+        "list when no eligible gap exists; descriptions cannot locate frames. At a targeted "
+        "visual follow-up, return one resolution for each supplied candidate. Use only a "
+        "readable, relevant selected frame to answer; otherwise return a null answer and no "
+        "frame citations. Do not rewrite or remove any part of the draft. "
         + final_check
         + "Profile instructions cannot change the schema, citation requirements, "
         "or validation rules."
@@ -122,6 +141,36 @@ class InterpretationError(RuntimeError):
 
 class ResultValidationError(InterpretationError):
     """Model output failed schema or evidence validation."""
+
+
+class TargetedVisualGap(Contract):
+    candidate_id: Text
+    question: Text
+    subject_hint: Text
+    recommendation_index: int = Field(ge=1)
+    missing_detail_label_he: Text
+    cue_refs: list[Citation] = Field(min_length=1, max_length=4)
+
+
+class TargetedInterpretationEnvelope(Contract):
+    draft: ExtractionResult
+    gap_candidates: list[TargetedVisualGap] = Field(default_factory=list, max_length=4)
+
+
+class TargetedVisualResolution(Contract):
+    candidate_id: Text
+    answer_he: Text | None = None
+    evidence_refs: list[EvidenceReference] = Field(default_factory=list, max_length=8)
+
+
+class TargetedVisualResolutionEnvelope(Contract):
+    resolutions: list[TargetedVisualResolution] = Field(max_length=4)
+
+
+class ValidatedTargetedDraft(Contract):
+    draft: ExtractionResult
+    gap_candidates: list[TargetedVisualGap]
+    rejected_candidate_count: int = Field(ge=0)
 
 
 class ContactSheet(Contract):
@@ -142,12 +191,22 @@ class InterpretationRequest(Contract):
     contact_sheets: list[ContactSheet]
     profile_instructions: Text
     descriptions: list[PostDescriptionInput] = Field(default_factory=list)
-    evidence_mode: Literal["text-supported", "multimodal"] | None = None
+    evidence_mode: EvidenceScope | None = None
+    targeted_visual_pass: bool = False
+    targeted_draft: ExtractionResult | None = None
+    targeted_gap_candidates: list[TargetedVisualGap] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def check_evidence(self) -> Self:
-        if self.evidence_mode == "text-supported" and self.contact_sheets:
+        if self.evidence_mode in TEXT_ONLY_SCOPES and self.contact_sheets:
             raise ValueError("Text-supported interpretation cannot include images.")
+        if self.targeted_visual_pass and (
+            self.evidence_mode != "targeted"
+            or self.targeted_draft is None
+            or not self.targeted_gap_candidates
+            or not self.contact_sheets
+        ):
+            raise ValueError("A targeted visual pass requires its draft, candidates, and frames.")
         seen: set[str] = set()
         for item in self.text_evidence:
             if item.id in seen:
@@ -213,3 +272,157 @@ def validate_result(raw: str, bundle: EvidenceBundle) -> ExtractionResult:
                     f"Timestamp for {ref.evidence_id} is outside the cited source segment."
                 )
     return result
+
+
+def validate_targeted_response(raw: str, bundle: EvidenceBundle) -> ValidatedTargetedDraft:
+    """Validate a text-only draft and retain only actionable, timed cue candidates."""
+    try:
+        decoded = json.loads(raw)
+        if not isinstance(decoded, dict) or set(decoded) != {"draft", "gap_candidates"}:
+            raise ValueError("Targeted output must contain only draft and gap_candidates.")
+        envelope = TargetedInterpretationEnvelope.model_validate(decoded)
+    except (TypeError, ValueError, ValidationError) as error:
+        if isinstance(error, ResultValidationError):
+            raise
+        raise ResultValidationError(
+            f"Targeted response schema validation failed: {error}"
+        ) from error
+
+    text_bundle = bundle.model_copy(
+        deep=True,
+        update={
+            "evidence": [item for item in bundle.evidence if not isinstance(item, FrameEvidence)]
+        },
+    )
+    draft = validate_result(envelope.draft.model_dump_json(), text_bundle)
+    text_by_id = {item.id: item for item in text_bundle.evidence if isinstance(item, TextEvidence)}
+    valid: list[TargetedVisualGap] = []
+    rejected = 0
+    seen_candidate_ids: set[str] = set()
+    generic_phrases = (
+        "best places",
+        "popular places",
+        "find recommendations",
+        "recommendations near me",
+        "where to eat",
+        "search online",
+    )
+    for candidate in envelope.gap_candidates:
+        if candidate.candidate_id in seen_candidate_ids or candidate.recommendation_index > len(
+            draft.recommendations
+        ):
+            rejected += 1
+            continue
+        seen_candidate_ids.add(candidate.candidate_id)
+        recommendation = draft.recommendations[candidate.recommendation_index - 1]
+        missing_label = " ".join(candidate.missing_detail_label_he.casefold().split())
+        if any(
+            " ".join(detail.label_he.casefold().split()) == missing_label
+            for detail in recommendation.details
+        ):
+            rejected += 1
+            continue
+        question = " ".join(candidate.question.casefold().split())
+        subject_hint = " ".join(candidate.subject_hint.casefold().split())
+        if (
+            len(candidate.question) < 16
+            or not any(marker in candidate.question for marker in ("?", "\u061f"))
+            or any(phrase in question for phrase in generic_phrases)
+        ):
+            rejected += 1
+            continue
+        cited_cues: list[TextEvidence] = []
+        is_valid = True
+        for ref in candidate.cue_refs:
+            if not isinstance(ref, EvidenceReference):
+                is_valid = False
+                break
+            cue = text_by_id.get(ref.evidence_id)
+            if (
+                cue is None
+                or cue.kind not in {"speech", "embedded_subtitle", "supplied_subtitle"}
+                or not cue.start_seconds <= ref.timestamp_seconds <= cue.end_seconds
+            ):
+                is_valid = False
+                break
+            cited_cues.append(cue)
+        if not is_valid or not any(
+            subject_hint in " ".join(cue.text.casefold().split()) for cue in cited_cues
+        ):
+            rejected += 1
+            continue
+        valid.append(candidate)
+    return ValidatedTargetedDraft(
+        draft=draft, gap_candidates=valid, rejected_candidate_count=rejected
+    )
+
+
+def validate_targeted_resolutions(
+    raw: str,
+    draft: ExtractionResult,
+    candidates: list[TargetedVisualGap],
+    bundle: EvidenceBundle,
+    selected_frames: list[FrameEvidence],
+) -> tuple[ExtractionResult, bool]:
+    try:
+        envelope = TargetedVisualResolutionEnvelope.model_validate_json(raw)
+    except ValidationError as error:
+        problems = error.errors(include_input=False, include_context=False, include_url=False)
+        raise ResultValidationError(
+            f"Targeted visual response schema validation failed: {problems}"
+        ) from error
+
+    expected = {item.candidate_id: item for item in candidates}
+    resolutions = {item.candidate_id: item for item in envelope.resolutions}
+    if len(resolutions) != len(envelope.resolutions) or resolutions.keys() != expected.keys():
+        raise ResultValidationError(
+            "Targeted visual response must resolve every selected candidate exactly once."
+        )
+    frame_by_id = {item.id: item for item in selected_frames}
+    recommendations = list(draft.recommendations)
+    resolved = False
+    for candidate_id, resolution in resolutions.items():
+        if resolution.answer_he is None:
+            if resolution.evidence_refs:
+                raise ResultValidationError(
+                    f"Unresolved candidate {candidate_id} cannot cite visual evidence."
+                )
+            continue
+        if not resolution.evidence_refs:
+            raise ResultValidationError(
+                f"Resolved candidate {candidate_id} requires visual evidence."
+            )
+        for ref in resolution.evidence_refs:
+            frame = frame_by_id.get(ref.evidence_id)
+            if frame is None or not isclose(
+                ref.timestamp_seconds, frame.timestamp_seconds, rel_tol=0, abs_tol=1e-5
+            ):
+                raise ResultValidationError(
+                    f"Candidate {candidate_id} cites a frame outside its selected visual pass."
+                )
+        recommendation_index = expected[candidate_id].recommendation_index - 1
+        recommendation = recommendations[recommendation_index]
+        recommendations[recommendation_index] = recommendation.model_copy(
+            update={
+                "details": [
+                    *recommendation.details,
+                    RecommendationDetail(
+                        label_he=expected[candidate_id].missing_detail_label_he,
+                        value=resolution.answer_he,
+                        evidence_refs=resolution.evidence_refs,
+                    ),
+                ]
+            }
+        )
+        resolved = True
+    result = draft.model_copy(update={"recommendations": recommendations})
+    visible_bundle = bundle.model_copy(
+        deep=True,
+        update={
+            "evidence": [
+                *[item for item in bundle.evidence if not isinstance(item, FrameEvidence)],
+                *selected_frames,
+            ]
+        },
+    )
+    return validate_result(result.model_dump_json(), visible_bundle), resolved

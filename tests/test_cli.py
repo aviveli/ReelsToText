@@ -337,6 +337,93 @@ def test_deterministic_multimodal_cli_binds_explicit_zakira_pair(monkeypatch, tm
     assert "Evidence bundle saved at" in capsys.readouterr().out
 
 
+def test_targeted_extract_uses_no_full_frame_sampling(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    captured = {}
+    monkeypatch.setattr(
+        "reels_to_text.cli.collect_evidence",
+        lambda *args, **kwargs: captured.update(kwargs) or tmp_path / "run",
+    )
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", lambda *args, **kwargs: 0)
+    assert (
+        main(
+            [
+                "extract",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--copilot-home",
+                str(home),
+                "--evidence-scope",
+                "targeted",
+            ]
+        )
+        == 0
+    )
+    assert captured["frame_mode"] == "none"
+
+
+def test_extract_defaults_to_targeted_text_first_collection(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    captured = {}
+    monkeypatch.setattr(
+        "reels_to_text.cli.collect_evidence",
+        lambda *args, **kwargs: captured.update(kwargs) or tmp_path / "run",
+    )
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", lambda *args, **kwargs: 0)
+    assert (
+        main(
+            [
+                "extract",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--copilot-home",
+                str(home),
+            ]
+        )
+        == 0
+    )
+    assert captured["frame_mode"] == "none"
+
+
+def test_targeted_extract_rejects_interval_sampling(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "reels_to_text.cli.collect_evidence",
+        lambda *_args, **_kwargs: pytest.fail("No frame collection should start."),
+    )
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "extract",
+                "video.mp4",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--copilot-home",
+                str(tmp_path),
+                "--evidence-scope",
+                "targeted",
+                "--frame-mode",
+                "interval",
+            ]
+        )
+    assert exc.value.code == 2
+
+
 def test_zakira_executable_overrides_require_multimodal_mode(tmp_path):
     with pytest.raises(SystemExit):
         main(
@@ -495,6 +582,42 @@ def test_reinterpret_load_failure_is_nonzero_without_starting_provider(
     assert not output.out
     assert "Evidence loading failed at storage:" in output.err
     assert "Result and reply saved" not in output.err
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_scope"),
+    [
+        ([], None),
+        (["--evidence-scope", "targeted"], "targeted"),
+        (["--evidence-scope", "text-only"], "text-only"),
+        (["--evidence-scope", "multimodal"], "multimodal"),
+    ],
+)
+def test_reinterpret_cli_passes_selected_evidence_scope(
+    arguments, expected_scope, monkeypatch, tmp_path
+):
+    home = tmp_path / "home"
+    home.mkdir()
+    captured = {}
+
+    def report(run, settings, profile, evidence_scope=None):
+        captured.update(run=run, settings=settings, profile=profile, scope=evidence_scope)
+        return 0
+
+    monkeypatch.setattr("reels_to_text.cli._interpret_run", report)
+    assert (
+        main(
+            [
+                "reinterpret",
+                str(tmp_path / "bundle"),
+                "--copilot-home",
+                str(home),
+                *arguments,
+            ]
+        )
+        == 0
+    )
+    assert captured["scope"] == expected_scope
 
 
 def test_extract_collection_failure_does_not_start_interpretation(monkeypatch, tmp_path, capsys):

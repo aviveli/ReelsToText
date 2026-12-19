@@ -1,6 +1,7 @@
 """Audio-independent sampling of actual decoded video frames."""
 
 import math
+import time
 from bisect import bisect_left, bisect_right
 from pathlib import Path
 from typing import Self
@@ -29,10 +30,12 @@ class TargetedFrameSettings(Contract):
     max_cues: int = Field(default=4, ge=1, le=4)
     max_frames: int = Field(default=8, ge=1, le=8)
     max_edge: int = Field(default=1280, ge=2, le=1280)
+    deadline_seconds: float = Field(default=90.0, gt=0, le=120, allow_inf_nan=False)
 
 
 class TargetedFrameCue(Contract):
     evidence_id: Text
+    candidate_id: Text | None = None
     start_seconds: float = Field(ge=0, allow_inf_nan=False)
     end_seconds: float = Field(ge=0, allow_inf_nan=False)
 
@@ -46,6 +49,7 @@ class TargetedFrameCue(Contract):
 class TargetedFrameMapping(Contract):
     frame_id: Text
     cue_id: Text
+    candidate_id: Text | None = None
     requested_timestamp_seconds: float = Field(ge=0, allow_inf_nan=False)
     actual_timestamp_seconds: float = Field(ge=0, allow_inf_nan=False)
     window_start_seconds: float = Field(ge=0, allow_inf_nan=False)
@@ -222,8 +226,8 @@ def capture_targeted_frames(
         return TargetedFrameCollection(evidence=[], mappings=[])
     if len(cues) > settings.max_cues:
         raise MediaStageError("frames", "Targeted cue count exceeds the configured limit.")
-    if len({cue.evidence_id for cue in cues}) != len(cues):
-        raise MediaStageError("frames", "Targeted cues must have distinct evidence identifiers.")
+    if len({cue.candidate_id or cue.evidence_id for cue in cues}) != len(cues):
+        raise MediaStageError("frames", "Targeted cues must have distinct candidate identifiers.")
     if any(cue.end_seconds > video.duration_seconds for cue in cues):
         raise MediaStageError("frames", "Targeted cue lies outside the video timeline.")
 
@@ -236,8 +240,20 @@ def capture_targeted_frames(
         windows.append((cue, start, end))
 
     tools = tools if tools is not None else MediaTools()
-    timestamps = _timestamps(video, tools)
-    requests: list[tuple[str, float, float, float]] = []
+    deadline = time.monotonic() + settings.deadline_seconds
+
+    def bounded_tools() -> MediaTools:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise MediaStageError("frames", "Targeted capture exceeded its deadline.")
+        return MediaTools(
+            ffmpeg=tools.ffmpeg,
+            ffprobe=tools.ffprobe,
+            timeout_seconds=min(tools.timeout_seconds, remaining),
+        )
+
+    timestamps = _timestamps(video, bounded_tools())
+    requests: list[tuple[str, str | None, float, float, float]] = []
     selected: dict[int, None] = {}
     for cue, start, end in windows:
         targets = {cue.start_seconds, cue.end_seconds}
@@ -245,7 +261,7 @@ def capture_targeted_frames(
             index = _nearest_index(timestamps, target, start, end)
             if index is None:
                 raise MediaStageError("frames", "No decoded frame exists inside a targeted window.")
-            requests.append((cue.evidence_id, target, start, end))
+            requests.append((cue.evidence_id, cue.candidate_id, target, start, end))
             selected[index] = None
     if len(selected) > settings.max_frames:
         raise MediaStageError("frames", "Targeted frames exceed the configured frame limit.")
@@ -265,7 +281,7 @@ def capture_targeted_frames(
             "frames", f"Cannot create a new targeted-frames directory: {error}"
         ) from error
     try:
-        tools.run(
+        bounded_tools().run(
             "ffmpeg",
             [
                 "-nostdin",
@@ -317,12 +333,13 @@ def capture_targeted_frames(
         TargetedFrameMapping(
             frame_id=frame_ids[index],
             cue_id=cue_id,
+            candidate_id=candidate_id,
             requested_timestamp_seconds=requested,
             actual_timestamp_seconds=timestamps[index],
             window_start_seconds=start,
             window_end_seconds=end,
         )
-        for cue_id, requested, start, end in requests
+        for cue_id, candidate_id, requested, start, end in requests
         for index in [_nearest_index(timestamps, requested, start, end)]
         if index is not None
     ]

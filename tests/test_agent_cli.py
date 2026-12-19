@@ -157,20 +157,21 @@ def agent_cli(tmp_path, monkeypatch, capsys, fake_zakira_binding, fake_visual_pr
         state.requests.append((adapter.evidence_mode, adapter.transport_retries, request))
         if state.failure == "invalid":
             return "PRIVATE invalid recommendation output"
+        draft = {
+            "schema_version": 2,
+            "recommendations": []
+            if state.empty
+            else [
+                {
+                    "name": "Harbor Cafe",
+                    "category": "cafe",
+                    "description_he": "\u05de\u05d5\u05de\u05dc\u05e5.",
+                    "evidence_refs": [{"evidence_id": "description-001"}],
+                }
+            ],
+        }
         return json.dumps(
-            {
-                "schema_version": 2,
-                "recommendations": []
-                if state.empty
-                else [
-                    {
-                        "name": "Harbor Cafe",
-                        "category": "cafe",
-                        "description_he": "\u05de\u05d5\u05de\u05dc\u05e5.",
-                        "evidence_refs": [{"evidence_id": "description-001"}],
-                    }
-                ],
-            }
+            {"draft": draft, "gap_candidates": []} if adapter.evidence_mode == "targeted" else draft
         )
 
     monkeypatch.setattr("reels_to_text.agent_collection.probe_video", probe)
@@ -490,33 +491,28 @@ def test_documented_powershell_extractions_with_synthetic_inputs_and_mocked_prov
     arguments = [replacements.get(value, value) for value in arguments]
     arguments[arguments.index("--output") + 1] = str(tmp_path / "documented-runs")
 
-    if example == 0:
-        from reels_to_text.extraction import reinterpret_bundle
+    def collect(source, output, *, description_file, **options):
+        bundle = EvidenceBundle(
+            schema_version=2,
+            source=source_identity(Path(source)),
+            duration_seconds=3,
+            evidence=[
+                PostDescriptionEvidence(
+                    id="description-001",
+                    kind="post_description",
+                    text=description_file.read_text(encoding="utf-8"),
+                    source=source_identity(description_file),
+                )
+            ],
+        )
+        return save_bundle(bundle, output, frame_root=tmp_path)
 
-        def collect(source, output, *, description_file, **options):
-            bundle = EvidenceBundle(
-                schema_version=2,
-                source=source_identity(Path(source)),
-                duration_seconds=3,
-                evidence=[
-                    PostDescriptionEvidence(
-                        id="description-001",
-                        kind="post_description",
-                        text=description_file.read_text(encoding="utf-8"),
-                        source=source_identity(description_file),
-                    )
-                ],
-            )
-            return save_bundle(bundle, output, frame_root=tmp_path)
-
-        monkeypatch.setattr("reels_to_text.cli.collect_evidence", collect)
-        monkeypatch.setattr("reels_to_text.cli.reinterpret_bundle", reinterpret_bundle)
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collect)
 
     assert main(arguments) == 0
     console = capsys.readouterr()
     assert "Result and reply saved" in console.err
     assert console.out.strip() and "PRIVATE" not in console.out + console.err
     assert len(state.requests) == 1
-    assert state.requests[0][:2] == (
-        (None, 1) if example == 0 else ("text-supported" if example == 1 else "multimodal", 0)
-    )
+    expected_scope = ("targeted", "text-only", "multimodal")[example]
+    assert state.requests[0][:2] == (expected_scope, 0 if example == 0 else 1)

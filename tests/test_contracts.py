@@ -11,8 +11,14 @@ from reels_to_text.interpretation import (
     Interpreter,
     ResultValidationError,
     validate_result,
+    validate_targeted_resolutions,
+    validate_targeted_response,
 )
-from reels_to_text.models import EvidenceBundle, ExtractionResult, UntimedEvidenceReference
+from reels_to_text.models import (
+    EvidenceBundle,
+    ExtractionResult,
+    UntimedEvidenceReference,
+)
 
 
 @pytest.fixture
@@ -97,6 +103,207 @@ def test_valid_empty_result_is_distinct_from_malformed_output(bundle_payload):
         EvidenceBundle.model_validate(bundle_payload),
     )
     assert result.recommendations == []
+
+
+def test_version_three_requires_cited_summary_and_validates_cautions(bundle_payload):
+    bundle = EvidenceBundle.model_validate(bundle_payload)
+    missing_summary = {
+        "schema_version": 3,
+        "recommendations": [],
+        "cautions": [],
+    }
+    with pytest.raises(ResultValidationError, match="schema validation"):
+        validate_result(json.dumps(missing_summary), bundle)
+
+    valid = {
+        **missing_summary,
+        "summary_he": "\u05d4\u05de\u05dc\u05e6\u05d4 \u05de\u05e1\u05d5\u05db\u05de\u05ea.",
+        "summary_evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.0}],
+        "cautions": [
+            {
+                "description_he": "\u05d0\u05d6\u05d4\u05e8\u05d4.",
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+            }
+        ],
+    }
+    result = validate_result(json.dumps(valid), bundle)
+    assert result.schema_version == 3
+    valid["cautions"][0]["evidence_refs"][0]["evidence_id"] = "missing"
+    with pytest.raises(ResultValidationError, match="Unknown evidence"):
+        validate_result(json.dumps(valid), bundle)
+
+
+def test_targeted_gap_validation_requires_specific_question_and_timed_text_cue(bundle_payload):
+    bundle_payload["schema_version"] = 2
+    bundle_payload["evidence"][0]["text"] = "this direction is not named"
+    bundle = EvidenceBundle.model_validate(bundle_payload)
+    response = {
+        "draft": {
+            "schema_version": 2,
+            "recommendations": [
+                {
+                    "name": "Taxi",
+                    "category": "transport",
+                    "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
+                    "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+                }
+            ],
+        },
+        "gap_candidates": [
+            {
+                "candidate_id": "gap-001",
+                "subject_hint": "this direction",
+                "recommendation_index": 1,
+                "missing_detail_label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
+                "question": "Which exit sign names this direction?",
+                "cue_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+            },
+            {
+                "candidate_id": "gap-002",
+                "subject_hint": "this direction",
+                "recommendation_index": 1,
+                "missing_detail_label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
+                "question": "Find recommendations near me?",
+                "cue_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+            },
+            {
+                "candidate_id": "gap-003",
+                "subject_hint": "this direction",
+                "recommendation_index": 1,
+                "missing_detail_label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
+                "question": "Which exit sign names this direction?",
+                "cue_refs": [{"evidence_id": "description-1"}],
+            },
+            {
+                "candidate_id": "gap-004",
+                "subject_hint": "this direction",
+                "recommendation_index": 1,
+                "missing_detail_label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
+                "question": "Which exit sign names this direction?",
+                "cue_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 4.1}],
+            },
+        ],
+    }
+    valid = validate_targeted_response(json.dumps(response), bundle)
+    assert len(valid.gap_candidates) == 1
+    assert valid.gap_candidates[0].subject_hint == "this direction"
+    assert valid.rejected_candidate_count == 3
+
+    response["gap_candidates"] = []
+    complete = validate_targeted_response(json.dumps(response), bundle)
+    assert complete.gap_candidates == []
+    assert complete.rejected_candidate_count == 0
+
+    response["gap_candidates"] = [
+        {
+            "candidate_id": "gap-005",
+            "subject_hint": "this direction",
+            "recommendation_index": 1,
+            "missing_detail_label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
+            "question": "Which exit sign names this direction?",
+            "cue_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+        }
+    ]
+    response["draft"]["recommendations"][0]["details"] = [
+        {
+            "label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
+            "value": "Exit A",
+            "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+        }
+    ]
+    already_answered = validate_targeted_response(json.dumps(response), bundle)
+    assert already_answered.gap_candidates == []
+    assert already_answered.rejected_candidate_count == 1
+
+
+def test_targeted_visual_resolution_merges_only_frame_supported_answers(bundle_payload):
+    bundle_payload["schema_version"] = 2
+    bundle_payload["evidence"].append(
+        {
+            "kind": "frame",
+            "id": "targeted-frame-001",
+            "timestamp_seconds": 2.0,
+            "path": r"targeted-frames\frame-001.jpg",
+        }
+    )
+    bundle = EvidenceBundle.model_validate(bundle_payload)
+    draft = ExtractionResult.model_validate(
+        {
+            "schema_version": 2,
+            "recommendations": [
+                {
+                    "name": "Taxi",
+                    "category": "transport",
+                    "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
+                    "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+                }
+            ],
+        }
+    )
+    from reels_to_text.interpretation import TargetedVisualGap
+
+    candidate = TargetedVisualGap(
+        candidate_id="gap-001",
+        subject_hint="this direction",
+        recommendation_index=1,
+        missing_detail_label_he="\u05d9\u05e6\u05d9\u05d0\u05d4",
+        question="Which exit sign names this direction?",
+        cue_refs=[{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+    )
+    result, matched = validate_targeted_resolutions(
+        json.dumps(
+            {
+                "resolutions": [
+                    {
+                        "candidate_id": "gap-001",
+                        "answer_he": "Exit A",
+                        "evidence_refs": [
+                            {
+                                "evidence_id": "targeted-frame-001",
+                                "timestamp_seconds": 2.0,
+                            }
+                        ],
+                    }
+                ]
+            }
+        ),
+        draft,
+        [candidate],
+        bundle,
+        [bundle.evidence[-1]],
+    )
+    assert matched
+    assert result.recommendations[0].details[-1].value == "Exit A"
+    assert draft.recommendations[0].details == []
+    unresolved, matched = validate_targeted_resolutions(
+        json.dumps(
+            {"resolutions": [{"candidate_id": "gap-001", "answer_he": None, "evidence_refs": []}]}
+        ),
+        draft,
+        [candidate],
+        bundle,
+        [bundle.evidence[-1]],
+    )
+    assert not matched
+    assert unresolved == draft
+    with pytest.raises(ResultValidationError, match="selected visual pass"):
+        validate_targeted_resolutions(
+            json.dumps(
+                {
+                    "resolutions": [
+                        {
+                            "candidate_id": "gap-001",
+                            "answer_he": "Exit A",
+                            "evidence_refs": [{"evidence_id": "frame-1", "timestamp_seconds": 5.0}],
+                        }
+                    ]
+                }
+            ),
+            draft,
+            [candidate],
+            bundle,
+            [bundle.evidence[-1]],
+        )
 
 
 @pytest.mark.parametrize("evidence_id", ["missing", "sheet-1"])

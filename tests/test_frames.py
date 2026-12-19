@@ -110,6 +110,32 @@ def test_targeted_capture_uses_actual_frames_near_the_cue(fake_sampling):
     assert "eq(n\\,2)" in arguments[arguments.index("-vf") + 1]
 
 
+def test_targeted_capture_maps_frames_to_distinct_gap_candidates(fake_sampling):
+    video, output, runner = fake_sampling(timeline(0, 1, 2))
+    result = capture_targeted_frames(
+        video,
+        output,
+        [
+            TargetedFrameCue(
+                evidence_id="speech-001",
+                candidate_id="gap-001",
+                start_seconds=1,
+                end_seconds=1,
+            ),
+            TargetedFrameCue(
+                evidence_id="speech-001",
+                candidate_id="gap-002",
+                start_seconds=1,
+                end_seconds=1,
+            ),
+        ],
+    )
+    assert len(result.evidence) == 1
+    assert {mapping.candidate_id for mapping in result.mappings} == {"gap-001", "gap-002"}
+    assert all(mapping.cue_id == "speech-001" for mapping in result.mappings)
+    assert runner.call_count == 2
+
+
 def test_no_targeted_cues_collects_no_frames_or_timeline(fake_sampling):
     video, output, runner = fake_sampling(timeline(0, 5))
     result = capture_targeted_frames(video, output, [])
@@ -179,6 +205,7 @@ def test_targeted_capture_enforces_cue_and_frame_caps(fake_sampling):
         {"max_cues": 5},
         {"max_frames": 9},
         {"max_edge": 1281},
+        {"deadline_seconds": 121},
     ],
 )
 def test_targeted_settings_cannot_raise_host_budgets(override):

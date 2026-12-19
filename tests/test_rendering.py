@@ -108,6 +108,29 @@ def test_valid_empty_classification_does_not_invent_entries_from_evidence(text):
     assert r"C:\videos\my reel.mp4" in output.reply_he
 
 
+@pytest.mark.parametrize(
+    ("status", "notice"),
+    [
+        ("not_searched", "לא בוצע חיפוש חזותי"),
+        ("no_match", "לא פתרה את הפרט"),
+        ("failed", "נכשלה"),
+        ("limited", "הגיעה למגבלה"),
+    ],
+)
+def test_targeted_empty_result_limits_claim_to_analysed_text_and_distinguishes_outcome(
+    status, notice
+):
+    output = validate_and_render(
+        '{"schema_version":2,"recommendations":[]}',
+        _bundle("No actionable missing detail."),
+        evidence_scope="targeted",
+        visual_lookup_status=status,
+    )
+    assert "בטקסט שנותח" in output.reply_he
+    assert notice in output.reply_he
+    assert "כל הסרטון" not in output.reply_he
+
+
 @pytest.mark.parametrize("name", [None, "Harbor Cafe / Harbor Coffee"])
 def test_unnamed_and_ambiguous_recommendations_keep_uncertainty_without_guessing(name):
     bundle = _bundle("I recommend this cafe, but I cannot read the name.")
@@ -204,6 +227,107 @@ def test_conflicting_description_and_video_preserve_both_sources_and_uncertainty
     assert "[description-1]" in output.reply_he
     assert "00:01" in output.reply_he
     assert "00:00" not in output.reply_he
+
+
+def test_version_three_renders_grouped_picks_summary_and_separate_cautions():
+    bundle = _bundle(
+        "Choose Regular, not short-distance. Sweet potato has 150 calories; another item has 160.",
+        version=2,
+    )
+    payload = {
+        "schema_version": 3,
+        "summary_he": "\u05d4\u05e1\u05e8\u05d8\u05d5\u05df \u05de\u05de\u05dc\u05d9\u05e5 "
+        "\u05e2\u05dc \u05e0\u05e1\u05d9\u05e2\u05d4 \u05d5\u05de\u05d5\u05e6\u05e8\u05d9\u05dd.",
+        "summary_evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.0}],
+        "recommendations": [
+            {
+                "name": "Public taxi",
+                "category": "transport",
+                "description_he": "\u05d1\u05d7\u05e8 Regular \u05d5\u05e2\u05e7\u05d5\u05d1 "
+                "\u05d0\u05d7\u05e8 \u05d4\u05e9\u05dc\u05d1\u05d9\u05dd.",
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.0}],
+                "details": [
+                    {
+                        "label_he": "\u05d1\u05d7\u05d9\u05e8\u05d4",
+                        "value": "Regular",
+                        "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+                    },
+                    {
+                        "label_he": (
+                            "\u05e9\u05dc\u05d1\u05d9\u05dd "
+                            "\u05d5\u05d0\u05e4\u05e9\u05e8\u05d5\u05d9\u05d5\u05ea"
+                        ),
+                        "value": (
+                            "\u05e0\u05e1\u05d9\u05e2\u05d4 \u05d1\u05de\u05e1\u05dc\u05d5\u05dc "
+                            "\u05d4\u05e8\u05d2\u05d9\u05dc \u05d0\u05d5 "
+                            "\u05d1\u05de\u05e1\u05dc\u05d5\u05dc \u05e7\u05e6\u05e8."
+                        ),
+                        "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 3.0}],
+                    },
+                ],
+            },
+            {
+                "name": "Sweet-potato product",
+                "category": "food",
+                "description_he": "\u05de\u05d5\u05e6\u05e8 \u05de\u05de\u05dc\u05d0\u05d7.",
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 4.0}],
+                "details": [
+                    {
+                        "label_he": "\u05e7\u05dc\u05d5\u05e8\u05d9\u05d5\u05ea",
+                        "value": "150",
+                        "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 5.0}],
+                    }
+                ],
+            },
+            {
+                "name": "Other product",
+                "category": "food",
+                "description_he": "\u05de\u05d5\u05e6\u05e8 \u05e0\u05d5\u05e1\u05e3.",
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 6.0}],
+                "details": [
+                    {
+                        "label_he": "\u05e7\u05dc\u05d5\u05e8\u05d9\u05d5\u05ea",
+                        "value": "160",
+                        "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 7.0}],
+                    }
+                ],
+            },
+            {
+                "name": "Market",
+                "category": "shop",
+                "description_he": "\u05d7\u05e0\u05d5\u05ea \u05de\u05d5\u05de\u05dc\u05e6\u05ea.",
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 8.0}],
+            },
+        ],
+        "cautions": [
+            {
+                "description_he": (
+                    "\u05d4\u05d9\u05d6\u05d4\u05e8\u05d5 "
+                    "\u05de\u05de\u05d5\u05e0\u05d9\u05d5\u05ea "
+                    "\u05d0\u05d7\u05e8\u05d5\u05ea."
+                ),
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 9.0}],
+            }
+        ],
+    }
+    output = validate_and_render(json.dumps(payload), bundle)
+    assert output.result.recommendations[0].details[0].value == "Regular"
+    assert output.result.recommendations[1].details[0].value == "150"
+    assert output.result.recommendations[2].details[0].value == "160"
+    assert [item.name for item in output.result.recommendations] == [
+        "Public taxi",
+        "Sweet-potato product",
+        "Other product",
+        "Market",
+    ]
+    assert output.reply_he.index("סיכום:") < output.reply_he.index("1. Public taxi")
+    assert output.reply_he.index("1. Public taxi") < output.reply_he.index(
+        "2. Sweet-potato product"
+    )
+    assert output.reply_he.index("4. Market") < output.reply_he.index("אזהרה:")
+    assert "00:01 [speech-1]" in output.reply_he
+    assert output.reply_he.count("[speech-1]") >= 10
+    assert output.reply_he != json.dumps(payload)
 
 
 @pytest.mark.parametrize("field", ["description_he", "label_he", "uncertainty_notes"])

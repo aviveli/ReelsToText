@@ -18,6 +18,11 @@ Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 Timestamp = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 Duration = Annotated[float, Field(gt=0, le=180, allow_inf_nan=False)]
 SchemaVersion = Annotated[int, Field(ge=1, le=2)]
+ResultSchemaVersion = Annotated[int, Field(ge=1, le=3)]
+EvidenceScope = Literal["targeted", "text-only", "multimodal", "text-supported"]
+VisualLookupStatus = Literal[
+    "not_applicable", "not_searched", "in_progress", "match", "no_match", "failed", "limited"
+]
 
 
 def _check_description_text(value: str) -> str:
@@ -125,6 +130,11 @@ class RecommendationDetail(Contract):
     attribution: Literal["creator_claim"] = "creator_claim"
 
 
+class RecommendationCaution(Contract):
+    description_he: Text
+    evidence_refs: References
+
+
 class Recommendation(Contract):
     name: Text | None
     category: Text
@@ -141,17 +151,32 @@ class Recommendation(Contract):
 
 
 class ExtractionResult(Contract):
-    schema_version: SchemaVersion
+    schema_version: ResultSchemaVersion
     recommendations: list[Recommendation]
+    summary_he: Text | None = None
+    summary_evidence_refs: References | None = None
+    cautions: list[RecommendationCaution] = Field(default_factory=list)
 
     def iter_references(self) -> Iterator[Citation]:
+        if self.summary_evidence_refs is not None:
+            yield from self.summary_evidence_refs
         for recommendation in self.recommendations:
             yield from recommendation.evidence_refs
             for detail in recommendation.details:
                 yield from detail.evidence_refs
+        for caution in self.cautions:
+            yield from caution.evidence_refs
 
     @model_validator(mode="after")
     def check_versioned_citations(self) -> Self:
+        if self.schema_version < 3 and (
+            self.summary_he is not None or self.summary_evidence_refs is not None or self.cautions
+        ):
+            raise ValueError("Summary and cautions require version-3 results.")
+        if self.schema_version == 3 and (
+            self.summary_he is None or self.summary_evidence_refs is None
+        ):
+            raise ValueError("Version-3 results require a cited Hebrew summary.")
         if self.schema_version == 1 and any(
             isinstance(ref, UntimedEvidenceReference) for ref in self.iter_references()
         ):

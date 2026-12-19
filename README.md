@@ -1,12 +1,12 @@
 # ReelsToText
 
 Local, evidence-backed extraction of travel recommendations from short videos.
-Implementation is in progress: local input validation, timestamped frame sampling,
-local multilingual transcription, subtitle/description collection, retained
-evidence bundles, validated data contracts, retained contact sheets, an isolated
-Copilot SDK adapter, and validated Hebrew recommendation replies are available
-through extraction and retained-bundle re-interpretation commands, with safe
-post-success temporary-media cleanup. Real-video acceptance remains pending.
+Implementation is in progress: deterministic extraction defaults to a text-first
+targeted visual lookup, with explicit text-only and full multimodal modes. Local
+input validation, timestamped media collection, retained evidence bundles,
+validated data contracts, an isolated Copilot SDK adapter, and Hebrew replies are
+available through extraction and retained-bundle re-interpretation commands.
+Real-video acceptance remains pending.
 
 ## Development setup (PowerShell)
 
@@ -29,7 +29,8 @@ run from the repository root; replace `C:\videos\...` with your own supplied fil
 
 ### Experimental agent CLI (PowerShell)
 
-`agent-extract` is an explicit opt-in; existing commands and defaults are unchanged.
+`agent-extract` is a separate explicit opt-in; deterministic extraction defaults
+to targeted visual lookup.
 Complete the development, local multilingual speech, and project-local FFmpeg setup
 below first, and provide an already authenticated Copilot home. Install the separate
 Zakira/FFmpeg pair under **Agent-only Zakira framing** only for multimodal runs.
@@ -44,18 +45,45 @@ faster-whisper CPU/int8 recognition; `--copilot-model` selects remote interpreta
 and, for the agent, the controller too. `--language he` remains local recognition.
 Replace the UTF-8 description path, or omit `--description-file` if none is supplied.
 
-Deterministic extraction currently defaults to interval frames:
+Deterministic extraction starts with text, then captures frames only for validated
+visual gaps. It does not sample the full timeline:
 
 ```powershell
 .\.venv\Scripts\reels-to-text.exe extract 'C:\videos\case-01.mp4' `
-  --output '.\.tools\runs\deterministic' `
+  --output '.\.tools\runs\deterministic' --evidence-scope targeted `
   --model 'C:\models\faster-whisper-small' --language he `
   --copilot-home 'C:\copilot-home' --copilot-model 'YOUR-COPILOT-MODEL' `
   --description-file 'C:\videos\case-01.txt' `
-  --profile travel --interval 5 --max-frames 40 --max-edge 1280 `
+  --profile travel `
   --ffmpeg '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffmpeg.exe' `
   --ffprobe '.\.tools\ffmpeg\ffmpeg-9.0.2-essentials_build\bin\ffprobe.exe'
 ```
+
+The first request sends selected speech/subtitles and any supplied post description
+to Copilot for a Hebrew draft and up to four specific, actionable visual questions.
+Python rejects candidates without a matching timed speech/subtitle cue or whose
+detail label is already present in the draft. It captures one batch only: at most
+four cue windows, five seconds per window with no more than one second of lead or
+lag, eight actual decoded frames, and a 90-second capture deadline. At most one
+additional interpretation request receives those selected images. There are no
+targeted transport retries or full-video fallback. A failed or limited visual pass
+retains the validated text draft and reports the outcome. Frame lookup never starts
+from an untimed description alone.
+
+Use explicit text-only scope to disable visual lookup, or full multimodal scope to
+send all selected Zakira scenes in a single interpretation:
+
+```powershell
+.\.venv\Scripts\reels-to-text.exe extract 'C:\videos\case-01.mp4' `
+  --output '.\.tools\runs\text-only' --evidence-scope text-only `
+  --model 'C:\models\faster-whisper-small' --language he `
+  --copilot-home 'C:\copilot-home' --copilot-model 'YOUR-COPILOT-MODEL' `
+  --description-file 'C:\videos\case-01.txt'
+```
+
+Text-only collection does not capture frames. Full multimodal mode requires
+`--frame-mode multimodal`; targeted and text-only modes require `--frame-mode none`.
+All modes send only selected evidence and never fetch source URLs or links.
 
 For an explicit full multimodal run, select Zakira scenes and decoded boundary
 frames. Use the compatible project-local Zakira **0.17.2** and FFmpeg/ffprobe
@@ -66,7 +94,8 @@ frames. Use the compatible project-local Zakira **0.17.2** and FFmpeg/ffprobe
   --output '.\.tools\runs\deterministic-full' `
   --model 'C:\models\faster-whisper-small' --language he `
   --copilot-home 'C:\copilot-home' --copilot-model 'YOUR-COPILOT-MODEL' `
-  --frame-mode multimodal --max-frames 40 --max-edge 1280 `
+  --evidence-scope multimodal --frame-mode multimodal --max-frames 40 --max-edge 1280 `
+  --description-file 'C:\videos\case-01.txt' `
   --zakira-executable '.\.tools\zakira\bin\zakira-replay.exe' `
   --zakira-ffmpeg '.\.tools\zakira\media\ffmpeg-8.0.1-essentials_build\bin\ffmpeg.exe' `
   --zakira-ffprobe '.\.tools\zakira\media\ffmpeg-8.0.1-essentials_build\bin\ffprobe.exe'
@@ -84,8 +113,10 @@ timestamps, captures only within cue windows (one-second lead/lag; five-second
 maximum window), and retains each requested time beside the actual decoded
 time. It allows at most four cues and eight frames per batch. Variable-rate and
 nonzero-start timelines use the first decoded video frame as time zero. This
-capture primitive is not yet the default extraction flow; the later targeted
-interpretation tasks connect model-proposed, validated cues to it.
+capture route is used only after the targeted model response passes Python
+validation. Lookup scope/outcome and captured frames are retained in the manifest;
+candidate questions, cue citations, and requested/actual frame mappings are kept
+with the corresponding attempt.
 
 Agent text scope never collects or sends frames and needs no Zakira:
 
@@ -554,9 +585,11 @@ text already in the manifest. It requires no FFmpeg, speech model, original vide
 supplied subtitles, or original description file. The run can be relocated with
 its retained files. Each interpretation saves a new
 `RUN\attempts\attempt-<unique-id>` containing `result.json`, `reply.txt`,
-`attempt.json`, and contact sheets/mapping; prior attempts, frames, and the manifest
-remain unchanged. Supported legacy version-1 bundles also remain readable without
-rewriting their saved manifest.
+`attempt.json`, and contact sheets/mapping; prior attempts and retained frames
+remain. Re-interpretation defaults to the scope recorded in the manifest and never
+starts a new visual search. `--evidence-scope` can explicitly override that scope;
+older bundles without recorded scope retain their legacy multimodal behavior.
+Supported legacy version-1 bundles remain readable.
 
 The normal standard output is the readable Hebrew reply, not JSON. Remote-data
 disclosure, saved locations, and diagnostics go to standard error. Invalid
@@ -1213,6 +1246,9 @@ run-<unique-id>\
   frames\
     frame-001.jpg
     ...
+  targeted-frames\                 (only validated targeted visual candidates)
+    frame-001.jpg
+    ...
   temporary-media\                 (audio and optional Zakira-staged video)
     audio.wav                      (removed after durable extraction success)
     speech-request.json
@@ -1224,6 +1260,7 @@ run-<unique-id>\
       result.json
       reply.txt
       contact-sheets.json
+      targeted-lookup.json          (candidate, cue, outcome, and frame mappings)
       sheet-001.jpg
       ...
 ```
@@ -1235,7 +1272,10 @@ speech/subtitles, relative frame paths/timestamps, and complete untimed
 description text with its supplied-file path/hash/URL. Collection metadata records
 frame/speech settings, language/engine version, absent/no-speech/unsupported-track
 conditions, selected subtitle provenance, explicit temporary-media paths, and
-stage wall times. The probe timing
+stage wall times. Additive run-level `evidence_scope` and `visual_lookup_status`
+fields record the interpretation scope and outcome; older manifests without these
+fields remain readable and keep their legacy multimodal reinterpretation behavior.
+The probe timing
 includes input validation and decode; transcription includes audio preparation
 and fresh worker/model loading. These timings exclude imports, workspace creation,
 and final manifest commit; they are not full CLI measurements.

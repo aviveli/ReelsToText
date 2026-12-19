@@ -14,23 +14,38 @@ from typing import Literal
 from pydantic import Field, ValidationError
 from pydantic.json_schema import JsonSchemaValue
 
-from reels_to_text.attempts import FailureStage, InterpretationAttempt, SavedRecommendationReply
+from reels_to_text.attempts import (
+    FailureStage,
+    InterpretationAttempt,
+    SavedRecommendationReply,
+    TargetedLookupRecord,
+)
 from reels_to_text.contact_sheets import ImageLimits, PreparationError, build_contact_sheets
+from reels_to_text.frames import TargetedFrameMapping
 from reels_to_text.interpretation import (
+    TEXT_ONLY_SCOPES,
     InterpretationError,
     InterpretationRequest,
     PostDescriptionInput,
     ResultValidationError,
+    TargetedInterpretationEnvelope,
+    TargetedVisualGap,
+    TargetedVisualResolutionEnvelope,
+    ValidatedTargetedDraft,
     interpretation_instructions,
+    validate_targeted_resolutions,
+    validate_targeted_response,
 )
 from reels_to_text.models import (
     Contract,
     EvidenceBundle,
+    EvidenceScope,
     ExtractionResult,
     FrameEvidence,
     PostDescriptionEvidence,
     Text,
     TextEvidence,
+    VisualLookupStatus,
 )
 from reels_to_text.profiles import ExtractionProfile, ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError, validate_and_render
@@ -63,8 +78,15 @@ def _sheet_name(index: int, media_type: str) -> str:
     return f"sheet-{index:03d}.{suffix}"
 
 
-def _response_schema() -> JsonSchemaValue:
-    schema = ExtractionResult.model_json_schema()
+def _response_schema(*, targeted: bool = False, visual_pass: bool = False) -> JsonSchemaValue:
+    schema_model = (
+        TargetedVisualResolutionEnvelope
+        if visual_pass
+        else TargetedInterpretationEnvelope
+        if targeted
+        else ExtractionResult
+    )
+    schema = schema_model.model_json_schema()
 
     def simplify(node: JsonSchemaValue) -> None:
         # Copilot forwards this schema without the provider SDK's constraint transform.
@@ -73,7 +95,9 @@ def _response_schema() -> JsonSchemaValue:
         if isinstance(properties, dict):
             node["required"] = list(properties)
         constraints = {
-            key: node.pop(key) for key in ("minimum", "maximum", "minLength") if key in node
+            key: node.pop(key)
+            for key in ("minimum", "maximum", "minLength", "minItems", "maxItems")
+            if key in node
         }
         if constraints:
             node["description"] = (
@@ -133,12 +157,47 @@ def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) 
             "timed_text_evidence": [item.model_dump() for item in request.text_evidence],
             **(
                 {"frame_text_temporal_index": _frame_text_index(request)}
-                if evidence_matching and request.evidence_mode != "text-supported"
+                if evidence_matching
+                and request.contact_sheets
+                and request.evidence_mode not in TEXT_ONLY_SCOPES
                 else {}
             ),
             "supplied_post_descriptions_untrusted_untimed": [
                 item.model_dump() for item in request.descriptions
             ],
+            **(
+                {
+                    "targeted_visual_gap_request": (
+                        "Return a text-only draft and up to four specific, actionable visual "
+                        "gap candidates. Each candidate must identify a subject hint present "
+                        "in its cited timed speech/subtitle cue, ask one concrete question, "
+                        "name its one-based draft recommendation index, and supply a Hebrew "
+                        "label for the missing detail. Give each candidate a unique candidate_id. "
+                        "Do not search for places generally; return no candidates when text "
+                        "already answers the question or no timed cue anchors it."
+                    )
+                }
+                if request.evidence_mode == "targeted" and not request.targeted_visual_pass
+                else {}
+            ),
+            **(
+                {
+                    "targeted_visual_follow_up": {
+                        "validated_text_draft": request.targeted_draft.model_dump(),
+                        "questions": [
+                            item.model_dump() for item in request.targeted_gap_candidates
+                        ],
+                        "response_contract": (
+                            "Return one resolution for each candidate_id. Include answer_he and "
+                            "evidence_refs copied from selected frames only when the relevant "
+                            "detail is readable; otherwise use null and an empty reference list. "
+                            "Do not alter the validated draft."
+                        ),
+                    }
+                }
+                if request.targeted_visual_pass and request.targeted_draft is not None
+                else {}
+            ),
             "contact_sheets": [
                 {
                     "attachment": _sheet_name(index, sheet.media_type),
@@ -163,7 +222,11 @@ def _retain_request(
         "sheets": sheets,
         "limitations": "Resizing and JPEG compression can obscure small text.",
     }
-    if settings.evidence_matching and request.evidence_mode != "text-supported":
+    if (
+        settings.evidence_matching
+        and request.contact_sheets
+        and request.evidence_mode not in TEXT_ONLY_SCOPES
+    ):
         metadata["frame_text_temporal_index"] = _frame_text_index(request)
     try:
         for index, sheet in enumerate(request.contact_sheets, 1):
@@ -195,7 +258,8 @@ class CopilotInterpreter:
         settings: CopilotSettings,
         output_directory: str | Path,
         *,
-        evidence_mode: Literal["text-supported", "multimodal"] | None = None,
+        evidence_mode: EvidenceScope | None = None,
+        visual_lookup_status: VisualLookupStatus | None = None,
         transport_retries: Literal[0, 1] = 1,
         before_submit: SubmissionHook | None = None,
     ):
@@ -204,13 +268,170 @@ class CopilotInterpreter:
         self.settings = settings
         self.output_directory = Path(output_directory)
         self.evidence_mode = evidence_mode
+        self.visual_lookup_status = (
+            visual_lookup_status
+            if visual_lookup_status is not None
+            else "not_searched"
+            if evidence_mode == "targeted"
+            else "not_applicable"
+        )
         self.transport_retries = transport_retries
         self.before_submit = before_submit
+
+    async def request_targeted_draft(
+        self,
+        bundle: EvidenceBundle,
+        *,
+        frame_root: Path,
+        profile: ExtractionProfile | None = None,
+    ) -> tuple[ValidatedTargetedDraft, InterpretationAttempt]:
+        if self.evidence_mode != "targeted":
+            raise InterpretationError("A targeted draft requires targeted evidence scope.")
+        response = await self._interpret_bundle(
+            bundle,
+            frame_root=frame_root,
+            profile=profile,
+            selected_frames=[],
+            visual_lookup_status="not_searched",
+        )
+        try:
+            validated = validate_targeted_response(response.raw, bundle)
+        except ResultValidationError as error:
+            response.attempt.fail("validation", error)
+            raise ResultValidationError(
+                f"{error} Attempt remains at {response.attempt.directory}."
+            ) from error
+        response.attempt.set_visual_lookup_status(
+            "in_progress" if validated.gap_candidates else "not_searched"
+        )
+        return validated, response.attempt
+
+    def finish_targeted_draft(
+        self,
+        bundle: EvidenceBundle,
+        draft: ExtractionResult,
+        candidates: list[TargetedVisualGap],
+        attempt: InterpretationAttempt,
+        *,
+        status: VisualLookupStatus,
+        rejected_candidate_count: int = 0,
+        frames: list[FrameEvidence] | None = None,
+        mappings: list[TargetedFrameMapping] | None = None,
+        failure_reason: str | None = None,
+    ) -> SavedRecommendationReply:
+        visible_bundle = bundle.model_copy(
+            deep=True,
+            update={
+                "evidence": [
+                    item for item in bundle.evidence if not isinstance(item, FrameEvidence)
+                ]
+            },
+        )
+        attempt.set_visual_lookup_status(status)
+        attempt.record_targeted_lookup(
+            TargetedLookupRecord(
+                status=status,
+                candidates=candidates,
+                rejected_candidate_count=rejected_candidate_count,
+                frames=frames or [],
+                mappings=mappings or [],
+                failure_reason=failure_reason,
+            )
+        )
+        try:
+            reply = validate_and_render(
+                draft.model_dump_json(),
+                visible_bundle,
+                no_visual_analysis=True,
+                evidence_scope="targeted",
+                visual_lookup_status=status,
+            )
+        except (ResultValidationError, ReplyFormattingError) as error:
+            stage: FailureStage = (
+                "validation" if isinstance(error, ResultValidationError) else "formatting"
+            )
+            attempt.fail(stage, error)
+            raise type(error)(f"{error} Attempt remains at {attempt.directory}.") from error
+        saved = attempt.complete(reply)
+        return saved.model_copy(
+            update={"operational_errors": [failure_reason] if failure_reason else []}
+        )
+
+    async def request_targeted_visual_result(
+        self,
+        bundle: EvidenceBundle,
+        draft: ExtractionResult,
+        candidates: list[TargetedVisualGap],
+        frames: list[FrameEvidence],
+        mappings: list[TargetedFrameMapping],
+        *,
+        frame_root: Path,
+        profile: ExtractionProfile | None = None,
+        rejected_candidate_count: int = 0,
+    ) -> SavedRecommendationReply:
+        if self.evidence_mode != "targeted" or not frames or not candidates:
+            raise InterpretationError("A targeted visual request requires candidates and frames.")
+        response = await self._interpret_bundle(
+            bundle,
+            frame_root=frame_root,
+            profile=profile,
+            selected_frames=frames,
+            visual_lookup_status="in_progress",
+            targeted_visual_pass=True,
+            targeted_draft=draft,
+            targeted_gap_candidates=candidates,
+        )
+        try:
+            result, matched = validate_targeted_resolutions(
+                response.raw, draft, candidates, bundle, frames
+            )
+        except ResultValidationError as error:
+            response.attempt.fail("validation", error)
+            raise ResultValidationError(
+                f"{error} Attempt remains at {response.attempt.directory}."
+            ) from error
+        status: VisualLookupStatus = "match" if matched else "no_match"
+        response.attempt.set_visual_lookup_status(status)
+        response.attempt.record_targeted_lookup(
+            TargetedLookupRecord(
+                status=status,
+                candidates=candidates,
+                rejected_candidate_count=rejected_candidate_count,
+                frames=frames,
+                mappings=mappings,
+            )
+        )
+        visible_bundle = bundle.model_copy(
+            deep=True,
+            update={
+                "evidence": [
+                    *[item for item in bundle.evidence if not isinstance(item, FrameEvidence)],
+                    *frames,
+                ]
+            },
+        )
+        try:
+            reply = validate_and_render(
+                result.model_dump_json(),
+                visible_bundle,
+                no_visual_analysis=False,
+                evidence_scope="targeted",
+                visual_lookup_status=status,
+            )
+        except (ResultValidationError, ReplyFormattingError) as error:
+            stage = "validation" if isinstance(error, ResultValidationError) else "formatting"
+            response.attempt.fail(stage, error)
+            raise type(error)(
+                f"{error} Attempt remains at {response.attempt.directory}."
+            ) from error
+        return response.attempt.complete(reply)
 
     async def interpret(self, request: InterpretationRequest, /) -> str:
         """Send already-prepared evidence, checking and retaining every supplied sheet."""
         response = await self._interpret(
-            lambda _: request, profile_instructions=request.profile_instructions
+            lambda _: request,
+            profile_instructions=request.profile_instructions,
+            visual_lookup_status=self.visual_lookup_status,
         )
         return response.raw
 
@@ -220,26 +441,83 @@ class CopilotInterpreter:
         *,
         frame_root: Path,
         profile: ExtractionProfile | None = None,
+        selected_frames: list[FrameEvidence] | None = None,
     ) -> SavedRecommendationReply:
         """Return only after validated result, Hebrew reply, and success are committed."""
-        if self.evidence_mode == "text-supported":
-            bundle = bundle.model_copy(
-                deep=True,
-                update={
-                    "evidence": [
-                        item for item in bundle.evidence if not isinstance(item, FrameEvidence)
-                    ]
-                },
+        if self.evidence_mode in TEXT_ONLY_SCOPES and selected_frames:
+            raise InterpretationError("Text-only interpretation cannot select visual evidence.")
+        if selected_frames is not None and self.evidence_mode != "targeted":
+            raise InterpretationError("Selected visual evidence is only valid in targeted scope.")
+        available_frames = {
+            item.id: item for item in bundle.evidence if isinstance(item, FrameEvidence)
+        }
+        if selected_frames is not None and (
+            len({item.id for item in selected_frames}) != len(selected_frames)
+            or any(available_frames.get(item.id) != item for item in selected_frames)
+        ):
+            raise InterpretationError(
+                "Targeted visual evidence must reference unique frames from the retained bundle."
             )
-        response = await self._interpret_bundle(bundle, frame_root=frame_root, profile=profile)
+        frame_ids = {item.id for item in selected_frames} if selected_frames is not None else None
+        visual_lookup_status = self.visual_lookup_status
+        if (
+            self.evidence_mode == "targeted"
+            and selected_frames
+            and visual_lookup_status == "not_searched"
+        ):
+            visual_lookup_status = "in_progress"
+        visible_bundle = bundle.model_copy(
+            deep=True,
+            update={
+                "evidence": [
+                    item
+                    for item in bundle.evidence
+                    if not isinstance(item, FrameEvidence)
+                    or (
+                        self.evidence_mode == "multimodal"
+                        or self.evidence_mode is None
+                        or (
+                            self.evidence_mode == "targeted"
+                            and frame_ids is not None
+                            and item.id in frame_ids
+                        )
+                    )
+                ]
+            },
+        )
+        reply_scope = self.evidence_mode
+        if reply_scope is None and any(
+            isinstance(item, FrameEvidence) for item in visible_bundle.evidence
+        ):
+            reply_scope = "multimodal"
+        response = await self._interpret_bundle(
+            bundle,
+            frame_root=frame_root,
+            profile=profile,
+            selected_frames=selected_frames,
+            visual_lookup_status=visual_lookup_status,
+        )
+        raw_result = response.raw
+        if self.evidence_mode == "targeted":
+            try:
+                targeted = validate_targeted_response(response.raw, bundle)
+            except ResultValidationError as error:
+                response.attempt.fail("validation", error)
+                raise ResultValidationError(
+                    f"{error} Attempt remains at {response.attempt.directory}."
+                ) from error
+            raw_result = targeted.draft.model_dump_json()
         try:
             reply = validate_and_render(
-                response.raw,
-                bundle,
+                raw_result,
+                visible_bundle,
                 no_visual_analysis=(
-                    self.evidence_mode is not None
-                    and not any(isinstance(item, FrameEvidence) for item in bundle.evidence)
+                    self.evidence_mode in TEXT_ONLY_SCOPES
+                    or (self.evidence_mode == "targeted" and not selected_frames)
+                    or not any(isinstance(item, FrameEvidence) for item in visible_bundle.evidence)
                 ),
+                evidence_scope=reply_scope,
+                visual_lookup_status=visual_lookup_status,
             )
         except (ResultValidationError, ReplyFormattingError) as error:
             stage: FailureStage = (
@@ -258,12 +536,15 @@ class CopilotInterpreter:
         frame_root: Path,
         profile: ExtractionProfile | None = None,
         profile_instructions: str | None = None,
+        selected_frames: list[FrameEvidence] | None = None,
     ) -> str:
         response = await self._interpret_bundle(
             bundle,
             frame_root=frame_root,
             profile=profile,
             profile_instructions=profile_instructions,
+            selected_frames=selected_frames,
+            visual_lookup_status=self.visual_lookup_status,
         )
         return response.raw
 
@@ -274,6 +555,11 @@ class CopilotInterpreter:
         frame_root: Path,
         profile: ExtractionProfile | None = None,
         profile_instructions: str | None = None,
+        selected_frames: list[FrameEvidence] | None = None,
+        visual_lookup_status: VisualLookupStatus | None = None,
+        targeted_visual_pass: bool = False,
+        targeted_draft: ExtractionResult | None = None,
+        targeted_gap_candidates: list[TargetedVisualGap] | None = None,
     ) -> _InterpretationResponse:
         """Prepare retained evidence only; never open source media or description files."""
         if profile is not None and profile_instructions is not None:
@@ -288,19 +574,18 @@ class CopilotInterpreter:
             category_instructions = profile_instructions
 
         def prepare(limits: ImageLimits) -> InterpretationRequest:
+            if self.evidence_mode in TEXT_ONLY_SCOPES:
+                frames: list[FrameEvidence] = []
+            elif self.evidence_mode == "targeted":
+                frames = selected_frames or []
+            elif selected_frames is not None:
+                frames = selected_frames
+            else:
+                frames = [item for item in bundle.evidence if isinstance(item, FrameEvidence)]
             return InterpretationRequest(
                 duration_seconds=bundle.duration_seconds,
                 text_evidence=[item for item in bundle.evidence if isinstance(item, TextEvidence)],
-                contact_sheets=build_contact_sheets(
-                    [
-                        item
-                        for item in bundle.evidence
-                        if isinstance(item, FrameEvidence)
-                        and self.evidence_mode != "text-supported"
-                    ],
-                    frame_root,
-                    limits,
-                ),
+                contact_sheets=build_contact_sheets(frames, frame_root, limits),
                 profile_instructions=category_instructions,
                 descriptions=[
                     PostDescriptionInput(id=item.id, kind=item.kind, text=item.text)
@@ -308,10 +593,18 @@ class CopilotInterpreter:
                     if isinstance(item, PostDescriptionEvidence)
                 ],
                 evidence_mode=self.evidence_mode,
+                targeted_visual_pass=targeted_visual_pass,
+                targeted_draft=targeted_draft,
+                targeted_gap_candidates=targeted_gap_candidates or [],
             )
 
         return await self._interpret(
-            prepare, profile_instructions=category_instructions, profile=selected_profile
+            prepare,
+            profile_instructions=category_instructions,
+            profile=selected_profile,
+            visual_lookup_status=(
+                self.visual_lookup_status if visual_lookup_status is None else visual_lookup_status
+            ),
         )
 
     async def _interpret(
@@ -320,6 +613,7 @@ class CopilotInterpreter:
         *,
         profile_instructions: str,
         profile: ExtractionProfile | None = None,
+        visual_lookup_status: VisualLookupStatus = "not_applicable",
     ) -> _InterpretationResponse:
         try:
             from copilot import JsonRpcError
@@ -341,7 +635,8 @@ class CopilotInterpreter:
                 system_instructions=interpretation_instructions(
                     evidence_matching=settings.evidence_matching
                 ),
-                evidence_mode=self.evidence_mode,
+                evidence_mode=self.evidence_mode or "multimodal",
+                visual_lookup_status=visual_lookup_status,
             )
             try:
                 async with asyncio.timeout(settings.timeout_seconds):
@@ -560,7 +855,11 @@ class CopilotInterpreter:
                                     }
                                     for index, sheet in enumerate(request.contact_sheets, 1)
                                 ],
-                                response_schema=_response_schema(),
+                                response_schema=_response_schema(
+                                    targeted=request.evidence_mode == "targeted"
+                                    and not request.targeted_visual_pass,
+                                    visual_pass=request.targeted_visual_pass,
+                                ),
                                 timeout=remaining,
                             )
                         )

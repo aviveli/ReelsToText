@@ -7,8 +7,9 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
-from reels_to_text.interpretation import InterpretationError
-from reels_to_text.models import Contract, Text
+from reels_to_text.frames import TargetedFrameMapping
+from reels_to_text.interpretation import InterpretationError, TargetedVisualGap
+from reels_to_text.models import Contract, EvidenceScope, FrameEvidence, Text, VisualLookupStatus
 from reels_to_text.profiles import ExtractionProfile
 from reels_to_text.rendering import RecommendationReply
 
@@ -28,7 +29,8 @@ class AttemptRecord(Contract):
     profile: ExtractionProfile | None
     profile_instructions: Text
     system_instructions: Text
-    evidence_mode: Literal["text-supported", "multimodal"] | None = None
+    evidence_mode: EvidenceScope | None = None
+    visual_lookup_status: VisualLookupStatus = "not_applicable"
     failure_stage: FailureStage | None = None
     failure_type: Text | None = None
 
@@ -40,6 +42,15 @@ class AttemptRecord(Contract):
         elif self.failure_stage is not None or self.failure_type is not None:
             raise ValueError("Only failed attempts can have failure diagnostics.")
         return self
+
+
+class TargetedLookupRecord(Contract):
+    status: VisualLookupStatus
+    candidates: list[TargetedVisualGap] = Field(default_factory=list, max_length=4)
+    rejected_candidate_count: int = Field(default=0, ge=0)
+    frames: list[FrameEvidence] = Field(default_factory=list, max_length=8)
+    mappings: list[TargetedFrameMapping] = Field(default_factory=list, max_length=16)
+    failure_reason: Text | None = None
 
 
 class SavedRecommendationReply(RecommendationReply):
@@ -72,7 +83,8 @@ class InterpretationAttempt:
         profile: ExtractionProfile | None,
         profile_instructions: str,
         system_instructions: str,
-        evidence_mode: Literal["text-supported", "multimodal"] | None = None,
+        evidence_mode: EvidenceScope | None = None,
+        visual_lookup_status: VisualLookupStatus = "not_applicable",
     ) -> Self:
         record = AttemptRecord(
             model=model,
@@ -80,6 +92,7 @@ class InterpretationAttempt:
             profile_instructions=profile_instructions,
             system_instructions=system_instructions,
             evidence_mode=evidence_mode,
+            visual_lookup_status=visual_lookup_status,
         )
         try:
             parent = output_directory.resolve()
@@ -109,6 +122,33 @@ class InterpretationAttempt:
         if self.record.status != "pending":
             raise AttemptStorageError(f"Attempt is not pending at {self.directory}.")
         self._save_record(self.record.model_copy(update={"status": "unvalidated"}))
+
+    def set_visual_lookup_status(self, status: VisualLookupStatus) -> None:
+        if self.record.status != "unvalidated" or self.record.evidence_mode != "targeted":
+            raise AttemptStorageError(
+                f"Visual lookup status cannot be changed for this attempt at {self.directory}."
+            )
+        self._save_record(self.record.model_copy(update={"visual_lookup_status": status}))
+
+    def record_targeted_lookup(self, lookup: TargetedLookupRecord) -> None:
+        if self.record.status != "unvalidated" or self.record.evidence_mode != "targeted":
+            raise AttemptStorageError(
+                f"Targeted lookup cannot be recorded for this attempt at {self.directory}."
+            )
+        if lookup.status != self.record.visual_lookup_status:
+            raise AttemptStorageError("Targeted lookup status must match attempt metadata.")
+        if (self.directory / "targeted-lookup.json").exists():
+            raise AttemptStorageError(f"Existing targeted lookup is preserved at {self.directory}.")
+        try:
+            _write_atomic(
+                self.directory,
+                "targeted-lookup.json",
+                lookup.model_dump_json(indent=2).encode("utf-8"),
+            )
+        except OSError as error:
+            raise AttemptStorageError(
+                f"Cannot retain targeted lookup; partial attempt remains at {self.directory}."
+            ) from error
 
     def fail(self, stage: FailureStage, error: BaseException) -> None:
         if self.record.status in {"succeeded", "failed"}:
