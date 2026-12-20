@@ -2,7 +2,33 @@
 
 ## What we completed
 
-Task 3 implements the interpretation path across steps 3.1 through 3.5:
+OpenSpec marks **all ten subtasks (3.1 through 3.10) complete**. The pipeline
+validates recommendations, saves readable Hebrew replies, and supports
+reinterpretation from retained evidence. It now also supports three evidence
+scopes, structured recommendations, and targeted visual lookup. The default
+remote model is `claude-sonnet-5.5`.
+
+| Subtask | Current behavior |
+| --- | --- |
+| 3.1-3.5 | The isolated Copilot adapter interprets evidence with the selected profile. The application validates the result, renders Hebrew, and saves each attempt separately. |
+| 3.6 | New extraction defaults to `targeted`. `text-only` sends only text. `multimodal` sends retained text and contact sheets of selected frames. |
+| 3.7 | The structured result groups steps and options under one procedure, keeps cautions separate, and preserves distinct picks and their citations. The CLI renders a readable Hebrew reply. |
+| 3.8 | Bundles and replies record the evidence scope and distinguish no search, no match, and lookup failure. Reinterpretation preserves earlier attempts and does not collect evidence again. |
+| 3.9 | The first request returns a text draft and up to four specific visual questions. Each question needs a valid timed speech or subtitle cue. The prompt recognizes unresolved directions across languages. |
+| 3.10 | One local capture batch can keep the cited frame and add a later frame in the same cue. Each window is at most five seconds, with at most eight frames in one additional request. The application retains the text draft if the visual request fails. |
+
+Targeted and text-only reinterpretation send no images. Use explicit
+`--evidence-scope multimodal` to use retained frames. Older bundles without
+a saved scope keep their legacy multimodal behavior.
+
+Synthetic tests with real FFmpeg and mocked Copilot responses cover both a sign
+that resolves the gap and an irrelevant sign that leaves it unknown. An offline
+replay on the taxi reel captured the readable Exit A sign at 9.0 seconds.
+This verifies capture, not live model recognition. See [Task 5](task5.md).
+
+## Historical checkpoint: 3.1 through 3.5
+
+At this checkpoint, steps 3.1 through 3.5 established the interpretation path:
 combine collected evidence, ask Copilot for grounded recommendations, validate
 the response, produce a readable Hebrew reply, and save a separate durable
 attempt. Existing evidence can be re-interpreted with another profile without
@@ -111,7 +137,7 @@ saved locations, and errors go to standard error. Failed loading, interpretation
 validation, or storage produces a nonzero exit without a normal reply or
 saved-success claim.
 
-## Understanding the complete path
+### Interpretation path at this checkpoint
 
 ```text
 Local video + optional subtitle/description files
@@ -153,7 +179,7 @@ Copilot home:
 Replace the run placeholder with the directory printed during extraction.
 Attempts live under `RUN\attempts\attempt-<unique-id>`.
 
-## Checks and limitations
+### Checks and limitations at this checkpoint
 
 Focused checks cover isolation, complete 40-frame delivery, profile invariants,
 validation/rendering, durable publication order, simulated write/fsync/rename
@@ -177,7 +203,7 @@ Important remaining boundaries:
   evidence must remain preserved.
 - Private text/images can remain in bundles and replies; keep run output outside Git.
 
-## Checkpoint after 3.5
+### Progress at this checkpoint
 
 Steps **3.1 through 3.5 are marked complete** in OpenSpec.
 Current overall tracked progress after the checklist correction is **16 of 19

@@ -173,8 +173,14 @@ def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) 
                         "in its cited timed speech/subtitle cue, ask one concrete question, "
                         "name its one-based draft recommendation index, and supply a Hebrew "
                         "label for the missing detail. Give each candidate a unique candidate_id. "
-                        "Do not search for places generally; return no candidates when text "
-                        "already answers the question or no timed cue anchors it."
+                        "Recognize unresolved directions in any language. For Hebrew, treat "
+                        "'\u05d9\u05d5\u05e6\u05d0\u05d9\u05dd "
+                        "\u05dc\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d6\u05d4' "
+                        "as 'we are going in this direction'. If a timed cue gives an actionable "
+                        "but unnamed direction for a recommendation, ask which visible sign or "
+                        "exit identifies it. The subject hint can be the literal direction words "
+                        "in that cue. Do not search for places generally; return no candidates "
+                        "when text already answers the question or no timed cue anchors it."
                     )
                 }
                 if request.evidence_mode == "targeted" and not request.targeted_visual_pass

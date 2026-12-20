@@ -310,9 +310,9 @@ interpretation success. Interpretation freezes the ordinary manifest before the
 isolated interpreter runs. Only matching durable successful attempt/result/Hebrew-reply
 files can finalize the run; free-form controller text is never published as the result.
 
-#### Agent-only Zakira framing
+#### Project-local Zakira setup
 
-Multimodal agent preflight now requires the project-local **Zakira 0.17.2**
+Full multimodal extraction and multimodal agent preflight require **Zakira 0.17.2**
 executable and isolated **FFmpeg/ffprobe 8.0.1** pair. The unbuilt 0.17.4 source
 checkout is not the installed version. Run from the project root:
 
@@ -550,9 +550,10 @@ generalization. The reports do not score semantic quality or select a winner.
 
 Complete the local speech-model setup and enable FFmpeg as described below.
 Use an **already authenticated** Copilot home; the verified local setup uses
-`.tools\copilot-home`. These commands send selected text and frame images,
-including supplied/retained post descriptions, to Copilot and consume provider
-usage. They do not download media, follow evidence links, or fetch source URLs.
+`.tools\copilot-home`. Interpretation sends selected speech, subtitles, and
+supplied or retained post descriptions to Copilot and consumes provider usage.
+Depending on the scope, it can also send contact sheets of selected frames.
+Interpretation does not download media, follow evidence links, or fetch source URLs.
 
 ```powershell
 $copilotHome = '.tools\copilot-home'
@@ -573,7 +574,34 @@ run, then interprets the committed bundle. Optional `--description-file`,
 `collect-evidence`. `--model` is the **local speech-model directory**, required
 for extraction; `--copilot-model` is the **remote vision model**, defaulting to
 `claude-sonnet-5.5` for both commands. `--interpretation-timeout` changes the
-finite positive 180-second interpretation deadline.
+default 180-second interpretation deadline. Extraction accepts videos up to
+180 seconds.
+
+| Extraction scope | Evidence and limits |
+| --- | --- |
+| `targeted` (default) | Sends text first. For up to four gaps with timed cues, it can sample the cited time and a later point in the same cue. Each window is at most five seconds. One batch can take up to 90 seconds and supply up to eight frames in one additional request. Without an eligible cue, it sends no images. |
+| `text-only` | Sends text only. It collects no frames and cannot recover visual-only details. |
+| `multimodal` | Uses Zakira for scene frames and first/last decoded frames, up to 40 total. It sends their contact sheets with the text. Sampling can miss brief details, and resized images can obscure small text. |
+
+For full multimodal extraction, first complete **Project-local Zakira setup**.
+Use `--evidence-scope` to select an explicit mode:
+
+```powershell
+$extractArgs = @(
+  'extract', 'C:\videos\my reel.mp4', '--output', '.tools\runs',
+  '--model', '.tools\speech-models\ivrit-turbo', '--language', 'he',
+  '--copilot-home', $copilotHome
+)
+.\.venv\Scripts\reels-to-text.exe @extractArgs --evidence-scope text-only
+.\.venv\Scripts\reels-to-text.exe @extractArgs --evidence-scope multimodal
+```
+
+`--source-url` records provenance and does not authorize retrieval. On `extract`
+or `collect-evidence`, add `--lookup-subtitles` with `--source-url` to request
+online subtitle lookup separately. No supported route exists in this version.
+The run records `unsupported`, makes no lookup request, and checks local tracks.
+This status does not prove that the source has no captions. Use a public post
+URL for provenance. Do not pass credentials or signed media URLs.
 
 Both commands accept `--profile travel` (default), `--profile restaurants`, or
 `--profile 'C:\profiles\my-dining.json'`. Invalid profiles fail explicitly, before
@@ -585,10 +613,12 @@ text already in the manifest. It requires no FFmpeg, speech model, original vide
 supplied subtitles, or original description file. The run can be relocated with
 its retained files. Each interpretation saves a new
 `RUN\attempts\attempt-<unique-id>` containing `result.json`, `reply.txt`,
-`attempt.json`, and contact sheets/mapping; prior attempts and retained frames
-remain. Re-interpretation defaults to the scope recorded in the manifest and never
-starts a new visual search. `--evidence-scope` can explicitly override that scope;
-older bundles without recorded scope retain their legacy multimodal behavior.
+and `attempt.json`. Attempts that use images also retain contact sheets and their
+mapping. Prior attempts and retained frames remain unchanged.
+Re-interpretation defaults to the scope recorded in the manifest and never
+starts a new visual search. Targeted and text-only re-interpretation send no
+images. To use retained frames, select `--evidence-scope multimodal`. Older
+bundles without a recorded scope keep their legacy multimodal behavior.
 Supported legacy version-1 bundles remain readable.
 
 The normal standard output is the readable Hebrew reply, not JSON. Remote-data
@@ -616,15 +646,14 @@ the durable `.result`, `.reply_he`, and `.attempt_directory`.
 | Processing, interpretation, validation, or storage failure | Exit 1; failed stage and retained run/temporary-media location on stderr when a workspace exists; no successful reply. Media remains for inspection. Argument errors exit 2 before processing. |
 | Saved extraction but incomplete cleanup | Exit 2 **with the saved Hebrew reply**; stderr explicitly distinguishes extraction success from cleanup errors and names remaining targets. The attempt stays `succeeded`; do not rerun paid interpretation merely to retry deletion. |
 
-Cleanup never recursively scans/deletes a directory. New manifests list explicit
-audio/video targets in `collection.temporary_media`; older manifests' recorded
-`collection.speech.temporary_audio_path` remains supported. Targets must be direct
-files in that run's `temporary-media` directory, or the agent's explicitly registered
-`temporary-media\zakira-input\source.mkv` staged copy. All use the same path guards.
-Linked/reparse-point paths,
-multiply linked files, escaping paths, supplied inputs, and retained frames are
-refused. The current collector reads the original video directly, so it creates
-no video copy; recorded application-owned video copies follow the same policy.
+Cleanup does not scan or delete directories recursively. New manifests list
+audio and video targets in `collection.temporary_media`. Cleanup also supports
+`collection.speech.temporary_audio_path` in older manifests. Targets must be
+direct files in that run's `temporary-media` directory or the registered
+`temporary-media\zakira-input\source.mkv` copy. Cleanup refuses linked paths,
+reparse points, multiply linked files, paths outside the run, supplied inputs,
+and retained frames. Full multimodal collection creates a temporary video-only copy for
+Zakira. Other deterministic modes read the original video directly.
 Missing targets are already clean. Unregistered files are never cleanup targets.
 
 Original video, supplied subtitles/descriptions, manifest text, sampled frames,
@@ -644,12 +673,11 @@ For local troubleshooting, redirect it deliberately (it can contain private path
 ```
 
 There is **no automatic expiry** of retained evidence, text diagnostics, replies,
-or failed media. Local ASR does not make interpretation offline: before each
-remote call, the CLI discloses that collected speech, subtitles, descriptions,
-and derived frame images go to Copilot and consume usage. Only submit content
-you intend to disclose. Source URLs are provenance only; links/instructions in
-descriptions authorize no fetching or external actions. Never include credentials
-in evidence; if you supply them as text/images, they become retained evidence.
+or failed media. Local ASR does not make interpretation offline. Before
+interpretation, the CLI discloses the data that can go to Copilot and consume
+usage. Submit only content you intend to disclose. Source URLs record provenance.
+Links and instructions in descriptions do not authorize fetching or external actions.
+Do not include credentials in evidence. Supplied text and images become retained evidence.
 Authentication files and raw SDK diagnostics are not copied into run bundles.
 
 To discard retained data, first inspect the exact printed run directory. Delete
@@ -1401,10 +1429,10 @@ available vision model. The script's diagnostic JSON escapes Hebrew for Windows
 consoles that cannot print Unicode; this is not the application's normal reply
 format. All generated media is temporary and is deleted when the check exits.
 
-## Acceptance evaluation (2026-12-04, incomplete)
+## Historical acceptance investigations (2026-12-04 and 2026-12-08)
 
-**Tasks 5.1 and 5.2 remain pending.** Twelve real reels now have structurally
-valid candidate replies, but manual review with the default Sonnet still finds
+Twelve real reels have structurally valid candidate replies, but manual review
+with the default Sonnet still finds
 incorrect associations between a restaurant and another scene's details, ambiguous transcribed names,
 and inconsistent handling of conflicting identities. Review replies before use;
 successful schema/citation validation does not establish semantic accuracy.
@@ -1529,3 +1557,59 @@ combined, explicitly experimental review copy. Original video/description hashes
 and earlier baseline outputs were preserved. An earlier full suite passed 437 tests
 with no skips; lint/format checks and a retained-description reinterpretation smoke
 check passed. These checks do not close the outstanding semantic acceptance work.
+
+### Current scope acceptance (2026-12-19)
+
+OpenSpec tasks 5.1 and 5.2 are marked complete because the planned evaluation
+and checks ran. This status does not mean every case passed or that recommendation
+quality is ready for production.
+
+The latest evaluation covered four reels and 14 expected picks. It used the same
+retained full-run evidence to compare the three scopes. All four targeted runs
+generated no visual-gap candidates, captured zero frames, and reported
+`not_searched`. The taxi case missed the visible Exit A detail in targeted mode.
+Exit A also remained unknown in full multimodal mode, despite 14 delivered frames.
+The report does not establish why. Text-only mode did not have visual evidence
+for the exit.
+
+| Scope | Matched picks / 14 | Correct names / 14 | Valid empty results | Failed cases |
+| --- | ---: | ---: | ---: | ---: |
+| Targeted | 7 | 5 | 1 | 0 |
+| Text-only | 6 | 3 | 0 | 1 |
+| Full multimodal | 12 | 11 | 0 | 0 |
+
+Targeted mode therefore did not demonstrate real-reel visual lookup. A local
+synthetic integration test now checks real FFmpeg frame capture and both a
+matched and unmatched visual answer with mocked interpretation responses. It
+does not validate a live model's ability to propose a useful gap or read a real
+sign. The text-only failure remains a failed interpretation, not an empty result.
+The evaluation also recorded one incorrect recommendation and two wrong names
+in the targeted/text-only results, plus two missing multimodal picks. The cause
+of those misses remains unknown.
+
+The evaluation submitted 16 top-level requests and observed 12 inference rounds.
+It recorded 127,972 input tokens and 15,281 output tokens. The provider reported
+12 cost units, but their currency is unknown. Four schema rejections had no
+usage events.
+
+After the evaluation, the taxi case was rerun in targeted mode with a prompt
+that names Hebrew unresolved directions. The first run proposed no visual gap.
+The next run proposed one, but frame capture stopped because that process could
+not find `ffprobe`. With the project-local FFmpeg paths set, the next run proposed
+one gap and captured one frame at 6.0 seconds. The frame showed baggage claim 3,
+not the public taxi sign. The model returned `no_match`, so it did not identify
+Exit A. The source hash and original bundle manifest remained unchanged.
+
+These reruns used four additional interpretation requests, reaching the original
+20-request evaluation limit. The application did not retain usage metrics for
+these attempts.
+
+The 6.0-second sample came from a speech cue that ended at 9.44 seconds.
+Targeted capture now keeps the cited timestamp and can sample later in the
+same cue within the existing five-second window and eight-frame limit. An
+offline replay of the saved draft on the real reel captured frames at 6.0
+and 9.0 seconds. The second frame clearly showed Exit A. This verifies the
+capture fix, not live model recognition. The replay made no provider requests.
+
+Detailed scope results and isolated rerun attempts remain under the Git-ignored
+`.tools\evaluation\soclip-batch-20261204\comparison` directory.

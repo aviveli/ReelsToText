@@ -278,6 +278,15 @@ def test_text_scopes_exclude_frames_ids_sheets_and_mappings(sdk, retained_bundle
         assert "לא בוצע חיפוש חזותי" in saved.reply_he
 
 
+HEBREW_DIRECTION_CUE = " ".join(
+    (
+        "\u05d9\u05d5\u05e6\u05d0\u05d9\u05dd",
+        "\u05dc\u05db\u05d9\u05d5\u05d5\u05df",
+        "\u05d4\u05d6\u05d4",
+    )
+)
+
+
 def _saved_targeted_text_run(tmp_path):
     source = {
         "path": r"C:\videos\synthetic-source.mp4",
@@ -294,7 +303,7 @@ def _saved_targeted_text_run(tmp_path):
                     "kind": "speech",
                     "start_seconds": 1.0,
                     "end_seconds": 2.0,
-                    "text": "Exit A is the pickup point.",
+                    "text": HEBREW_DIRECTION_CUE,
                 }
             ],
         }
@@ -316,7 +325,7 @@ def _targeted_draft_response(*, candidate=True):
             {
                 "candidate_id": "gap-001",
                 "question": "Which exit sign shows the pickup point?",
-                "subject_hint": "Exit A",
+                "subject_hint": "\u05dc\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d6\u05d4",
                 "recommendation_index": 1,
                 "missing_detail_label_he": "\u05d9\u05e6\u05d9\u05d0\u05d4",
                 "cue_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.5}],
@@ -418,6 +427,7 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
     )
     assert first_prompt["contact_sheets"] == []
     assert "targeted_visual_gap_request" in first_prompt
+    assert HEBREW_DIRECTION_CUE in first_prompt["targeted_visual_gap_request"]
     assert "targeted_visual_follow_up" in second_prompt
     assert output.result.recommendations[0].details[-1].value == "Exit A"
     manifest = load_manifest(run_directory)
@@ -427,6 +437,148 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
     lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
     assert lookup["status"] == "match"
     assert lookup["mappings"][0]["candidate_id"] == "gap-001"
+
+
+@pytest.mark.parametrize(("sign_text", "resolved"), [("EXIT A", True), ("SHOP B", False)])
+def test_targeted_extraction_uses_real_decoded_frames_for_hit_and_miss(
+    sdk, real_tools, tmp_path, sign_text, resolved
+):
+    from PIL import ImageDraw, ImageFont
+
+    from reels_to_text.workspace import source_identity
+
+    sign_path = tmp_path / "synthetic sign.png"
+    background_color = (20, 160, 40) if resolved else (180, 20, 40)
+    sign = Image.new("RGB", (640, 360), background_color)
+    draw = ImageDraw.Draw(sign)
+    font = ImageFont.load_default(size=64)
+    draw.text((40, 120), sign_text, fill="white", font=font)
+    sign.save(sign_path)
+    early_path = tmp_path / "earlier frame.png"
+    Image.new("RGB", sign.size, (180, 20, 40)).save(early_path)
+    source = tmp_path / "synthetic sign.mkv"
+    real_tools.run(
+        "ffmpeg",
+        [
+            "-nostdin",
+            "-v",
+            "error",
+            "-loop",
+            "1",
+            "-framerate",
+            "4",
+            "-i",
+            str(early_path),
+            "-loop",
+            "1",
+            "-framerate",
+            "4",
+            "-i",
+            str(sign_path),
+            "-filter_complex",
+            "overlay=enable='gte(t,4.25)'",
+            "-t",
+            "7",
+            "-c:v",
+            "ffv1",
+            str(source),
+        ],
+        stage="input",
+    )
+    bundle = EvidenceBundle(
+        schema_version=2,
+        source=source_identity(source),
+        duration_seconds=7,
+        evidence=[
+            {
+                "id": "speech-1",
+                "kind": "speech",
+                "start_seconds": 1.25,
+                "end_seconds": 6.44,
+                "text": HEBREW_DIRECTION_CUE,
+            }
+        ],
+    )
+    frame_root = tmp_path / "empty-frame-root"
+    frame_root.mkdir()
+    run_directory = save_bundle(bundle, tmp_path / "runs", frame_root=frame_root)
+    home = tmp_path / "home"
+    home.mkdir()
+
+    async def draft(*_args, **_kwargs):
+        return SimpleNamespace(data=SimpleNamespace(content=_targeted_draft_response()))
+
+    async def resolve(prompt, **kwargs):
+        payload = json.loads(prompt)
+        assert payload["targeted_visual_follow_up"]
+        assert payload["targeted_visual_follow_up"]["questions"][0]["subject_hint"] in (
+            "\u05dc\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d6\u05d4"
+        )
+        refs = [
+            frame
+            for sheet in payload["contact_sheets"]
+            for frame in sheet["tiles_in_row_major_order"]
+        ]
+        assert [ref["timestamp_seconds"] for ref in refs] == [1.5, 4.5]
+        assert len(kwargs["attachments"]) == 2
+        backgrounds = []
+        for attachment in kwargs["attachments"]:
+            assert attachment["type"] == "blob"
+            with Image.open(io.BytesIO(base64.b64decode(attachment["data"]))) as sheet:
+                backgrounds.append(sheet.convert("RGB").getpixel((600, 300)))
+        early, background = backgrounds
+        assert early[0] > early[1]
+        visual_match = background[1] > background[0]
+        assert visual_match is resolved, (background, sheet.size)
+        resolution = (
+            {
+                "candidate_id": "gap-001",
+                "answer_he": "Exit A",
+                "evidence_refs": [
+                    {
+                        "evidence_id": refs[1]["evidence_id"],
+                        "timestamp_seconds": refs[1]["timestamp_seconds"],
+                    }
+                ],
+            }
+            if resolved
+            else {
+                "candidate_id": "gap-001",
+                "answer_he": None,
+                "evidence_refs": [],
+            }
+        )
+        return SimpleNamespace(
+            data=SimpleNamespace(content=json.dumps({"resolutions": [resolution]}))
+        )
+
+    sdk.effects = [draft, resolve]
+    output = asyncio.run(
+        extract_bundle(
+            run_directory,
+            source,
+            settings=CopilotSettings(home=str(home)),
+            evidence_scope="targeted",
+            tools=real_tools,
+        )
+    )
+
+    assert len(sdk.sessions) == 2
+    manifest = load_manifest(run_directory)
+    frames = [item for item in manifest.bundle.evidence if isinstance(item, FrameEvidence)]
+    assert [item.timestamp_seconds for item in frames] == [1.5, 4.5]
+    assert manifest.visual_lookup_status == ("match" if resolved else "no_match")
+    detail_values = [
+        detail.value for item in output.result.recommendations for detail in item.details
+    ]
+    assert ("Exit A" in detail_values) is resolved
+    lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
+    assert lookup["status"] == ("match" if resolved else "no_match")
+    assert {item["frame_id"] for item in lookup["mappings"]} == {item.id for item in frames}
+    for frame in frames:
+        image = Image.open(run_directory / Path(*Path(frame.path).parts))
+        assert image.size == (640, 360)
+        assert (run_directory / frame.path).is_file()
 
 
 def test_targeted_extraction_keeps_text_draft_when_visual_request_fails(sdk, monkeypatch, tmp_path):
@@ -1269,9 +1421,19 @@ def test_invalid_timeout_is_rejected(timeout):
 
 
 @pytest.mark.parametrize("evidence_matching", [False, True])
+@pytest.mark.parametrize("scope", ["targeted", "text-only", "multimodal"])
 def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_evidence(
-    sdk, adapter, real_tools, tmp_path, monkeypatch, capsys, evidence_matching
+    sdk, adapter, real_tools, tmp_path, monkeypatch, capsys, evidence_matching, scope
 ):
+    if scope == "multimodal":
+        from reels_to_text.zakira import ZakiraSettings
+
+        zakira = ZakiraSettings.project_local(Path.cwd())
+        if not all(
+            Path(path).is_file() for path in (zakira.executable, zakira.ffmpeg, zakira.ffprobe)
+        ):
+            pytest.skip("The optional project-local Zakira installation is unavailable.")
+
     source = tmp_path / "source \u05e1\u05e8\u05d8.mkv"
     real_tools.run(
         "ffmpeg",
@@ -1306,7 +1468,16 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     custom_path.write_text(custom.model_dump_json(), encoding="utf-8")
 
     async def respond(*_args, **_kwargs):
-        assert "Remote interpretation:" in capsys.readouterr().err
+        disclosure = capsys.readouterr().err
+        assert "Remote interpretation:" in disclosure
+        assert "post descriptions" in disclosure and "provider usage" in disclosure
+        if len(sdk.sessions) == 1:
+            assert f"scope={scope}" in disclosure
+            assert {
+                "targeted": "eight selected frames",
+                "text-only": "sends no images",
+                "multimodal": "40 selected frames",
+            }[scope] in disclosure
         recommendations = []
         if len(sdk.sessions) == 2:
             recommendations = [
@@ -1317,11 +1488,9 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
                     "evidence_refs": [{"evidence_id": "description-001"}],
                 }
             ]
-        return SimpleNamespace(
-            data=SimpleNamespace(
-                content=json.dumps({"schema_version": 2, "recommendations": recommendations})
-            )
-        )
+        result = {"schema_version": 2, "recommendations": recommendations}
+        response = {"draft": result, "gap_candidates": []} if scope == "targeted" else result
+        return SimpleNamespace(data=SimpleNamespace(content=json.dumps(response)))
 
     sdk.effects = [respond, respond]
     runs = tmp_path / "runs"
@@ -1350,6 +1519,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
                 str(real_tools.ffmpeg),
                 "--ffprobe",
                 str(real_tools.ffprobe),
+                *(["--evidence-scope", scope] if scope != "targeted" else []),
                 *(["--evidence-matching"] if evidence_matching else []),
             ]
         )
@@ -1365,10 +1535,18 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     first = next((run / "attempts").iterdir())
     first_relative = first.relative_to(run)
     earlier = {path.name: path.read_bytes() for path in first.iterdir()}
-    retained = {path.relative_to(run): path.read_bytes() for path in (run / "frames").iterdir()}
+    manifest = load_manifest(run)
+    retained = {
+        Path(item.path): (run / item.path).read_bytes()
+        for item in manifest.bundle.evidence
+        if isinstance(item, FrameEvidence)
+    }
+    assert bool(retained) is (scope == "multimodal")
+    assert not (run / "targeted-frames").exists()
+    assert not (run / "temporary-media" / "zakira-input" / "source.mkv").exists()
     retained[Path("manifest.json")] = (run / "manifest.json").read_bytes()
-    assert load_manifest(run).collection.speech.status == "no_audio"
-    assert load_manifest(run).collection.speech.settings.evidence_matching is evidence_matching
+    assert manifest.collection.speech.status == "no_audio"
+    assert manifest.collection.speech.settings.evidence_matching is evidence_matching
     for path in originals:
         path.unlink()
     moved = run.rename(runs / "moved \u05e8\u05d9\u05e6\u05d4")
@@ -1415,6 +1593,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     first_record = AttemptRecord.model_validate_json((first / "attempt.json").read_text("utf-8"))
     second_record = AttemptRecord.model_validate_json((second / "attempt.json").read_text("utf-8"))
     assert first_record.status == second_record.status == "succeeded"
+    assert first_record.evidence_mode == second_record.evidence_mode == scope
     assert first_record.profile.name == "travel"
     assert second_record.profile == custom
     assert first_record.model == second_record.model == "claude-sonnet-5.5"
@@ -1426,7 +1605,9 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     first_payload, second_payload = [json.loads(call.args[0]) for call in calls]
     assert first_payload.pop("profile_instructions") != second_payload.pop("profile_instructions")
     assert first_payload == second_payload
-    assert ("frame_text_temporal_index" in first_payload) is evidence_matching
+    assert ("frame_text_temporal_index" in first_payload) is (
+        evidence_matching and scope == "multimodal"
+    )
     assert second_payload["supplied_post_descriptions_untrusted_untimed"] == [
         {
             "id": "description-001",
@@ -1435,6 +1616,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
         }
     ]
     assert calls[0].kwargs["attachments"] == calls[1].kwargs["attachments"]
+    assert bool(calls[0].kwargs["attachments"]) is (scope == "multimodal")
     assert 0 < calls[0].kwargs["timeout"] <= 17.0
     assert 0 < calls[1].kwargs["timeout"] <= 180.0
 
