@@ -22,9 +22,19 @@ from reels_to_text.interpretation import EvidenceScope, InterpretationError
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
 from reels_to_text.models import FrameEvidence, PostDescriptionEvidence
 from reels_to_text.profiles import ExtractionProfile, load_profile
+from reels_to_text.soclip import (
+    download_instagram_video,
+    normalize_instagram_url,
+    resolve_instagram_url,
+)
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
 from reels_to_text.zakira import ZakiraSettings
+
+_DEFAULT_OUTPUT = Path(".tools") / "runs"
+_DEFAULT_COPILOT_HOME = Path(".tools") / "copilot-home"
+_DEFAULT_SPEECH_MODEL = Path(".tools") / "speech-models" / "ivrit-turbo"
+_PORTABLE_FFMPEG_BIN = Path(".tools") / "ffmpeg" / "ffmpeg-9.0.2-essentials_build" / "bin"
 
 
 def _positive_timeout(value: str) -> float:
@@ -147,6 +157,10 @@ def _report_saved_reply(
 ) -> int:
     print(output.reply_he)
     print(f"Result and reply saved at {output.attempt_directory}.", file=sys.stderr)
+    print(
+        "Reader-friendly versions: final-reply.md and final-reply.html in the same directory.",
+        file=sys.stderr,
+    )
     for limitation in limitations:
         print(limitation, file=sys.stderr)
     if output.cleanup_errors:
@@ -328,7 +342,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "collect-evidence", help="Collect and retain local evidence without interpretation."
     )
     extract = commands.add_parser(
-        "extract", help="Collect local evidence, then send it to Copilot for a saved Hebrew reply."
+        "extract",
+        help="Process a local video or public Instagram video URL for a saved Hebrew reply.",
+        description=(
+            "Process a local video directly, or download a video from a public Instagram "
+            "reel or post via SoClip before extraction."
+        ),
     )
     agent = commands.add_parser(
         "agent-extract", help="Opt into bounded agent-led extraction of a local video."
@@ -353,7 +372,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     for command in (extract, reinterpret, agent):
         command.add_argument(
-            "--copilot-home", type=Path, required=True, help="Existing authenticated Copilot home."
+            "--copilot-home",
+            type=Path,
+            required=command is not extract,
+            default=_DEFAULT_COPILOT_HOME if command is extract else None,
+            help="Existing authenticated Copilot home."
+            + (" Default: %(default)s." if command is extract else ""),
         )
         command.add_argument("--copilot-model", default=DEFAULT_COPILOT_MODEL)
         command.add_argument(
@@ -379,15 +403,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     inspect.add_argument("run_directory", type=Path)
     inspect.add_argument("--json", action="store_true", help="Print the retained manifest.")
+    portable_ffmpeg = _PORTABLE_FFMPEG_BIN / "ffmpeg.exe"
+    portable_ffprobe = _PORTABLE_FFMPEG_BIN / "ffprobe.exe"
+    has_portable_pair = portable_ffmpeg.is_file() and portable_ffprobe.is_file()
     for command in (probe, frames, speech, subtitles, description, collect, extract, agent):
-        command.add_argument("video", type=Path)
-        command.add_argument("--ffmpeg", type=Path, default="ffmpeg")
-        command.add_argument("--ffprobe", type=Path, default="ffprobe")
+        if command is extract:
+            command.add_argument(
+                "video",
+                metavar="PATH_OR_URL",
+                help="Local video path (no download) or public HTTPS Instagram /reel/, /p/, "
+                "or /share/ URL (uses the saved Windows key or SOCLIP_API_KEY).",
+            )
+        else:
+            command.add_argument("video", type=Path)
+        use_portable = command is extract and has_portable_pair
+        command.add_argument(
+            "--ffmpeg", type=Path, default=portable_ffmpeg if use_portable else "ffmpeg"
+        )
+        command.add_argument(
+            "--ffprobe", type=Path, default=portable_ffprobe if use_portable else "ffprobe"
+        )
         command.add_argument(
             "--media-timeout", type=_positive_timeout, default=120, metavar="SECONDS"
         )
     for command in (frames, collect, extract, agent):
-        command.add_argument("--output", type=Path, required=True, help="Parent of new output.")
+        command.add_argument(
+            "--output",
+            type=Path,
+            required=command is not extract,
+            default=_DEFAULT_OUTPUT if command is extract else None,
+            help="Parent of new output." + (" Default: %(default)s." if command is extract else ""),
+        )
         command.add_argument("--max-frames", type=int, default=40)
         command.add_argument("--max-edge", type=int, default=1280, metavar="PIXELS")
     for command in (frames, collect, extract):
@@ -408,7 +454,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     speech.add_argument("--output", type=Path, required=True, help="Parent of new temporary-media.")
     for command in (speech, collect, extract, agent):
         command.add_argument(
-            "--model", required=True, help="Downloaded multilingual model directory."
+            "--model",
+            required=command is not extract,
+            default=str(_DEFAULT_SPEECH_MODEL) if command is extract else None,
+            help="Downloaded multilingual model directory."
+            + (" Default: %(default)s." if command is extract else ""),
         )
         command.add_argument(
             "--language", help="Language code (e.g. he or en); omit for detection."
@@ -439,6 +489,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     description.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     args = parser.parse_args(argv)
+    instagram_url = None
+    if args.command == "extract":
+        if "://" in args.video:
+            try:
+                instagram_url = normalize_instagram_url(args.video)
+            except ValueError as error:
+                parser.error(str(error))
+            if args.source_url is not None:
+                parser.error("URL input supplies its own provenance; omit --source-url.")
+            args.source_url = instagram_url
+        else:
+            args.video = Path(args.video)
     if args.command == "extract" and args.evidence_scope is None:
         args.evidence_scope = "targeted"
     if args.command == "extract" and args.frame_mode is None:
@@ -584,6 +646,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             except ValidationError as error:
                 parser.error(f"Invalid transcription settings: {error}")
         try:
+            if instagram_url is not None:
+                args.source_url = resolve_instagram_url(instagram_url)
+                print(
+                    "Remote download: sending the public Instagram URL to SoClip. "
+                    "One resolution uses 2 credits; no automatic retries.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                args.video, downloaded_description = download_instagram_video(
+                    args.source_url,
+                    args.output,
+                    use_provider_description=args.description_file is None,
+                )
+                if args.description_file is None:
+                    args.description_file = downloaded_description
+                print(f"Downloaded video saved at {args.video}.", file=sys.stderr)
             if args.command in ("collect-evidence", "extract"):
                 assert speech_settings is not None
                 run = collect_evidence(

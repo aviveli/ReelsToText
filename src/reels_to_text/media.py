@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 MAX_DURATION_SECONDS = 180
 Stage = Literal[
     "input",
+    "download",
     "probe",
     "decode",
     "frames",

@@ -7,6 +7,12 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from reels_to_text.final_reply import (
+    FINAL_REPLY_FILENAME,
+    FINAL_REPLY_HTML_FILENAME,
+    render_final_reply,
+    render_final_reply_html,
+)
 from reels_to_text.frames import TargetedFrameMapping
 from reels_to_text.interpretation import InterpretationError, TargetedVisualGap
 from reels_to_text.models import Contract, EvidenceScope, FrameEvidence, Text, VisualLookupStatus
@@ -55,6 +61,8 @@ class TargetedLookupRecord(Contract):
 
 class SavedRecommendationReply(RecommendationReply):
     attempt_directory: Path
+    final_reply_md: Text
+    final_reply_html: Text
     cleanup_errors: list[str] = Field(default_factory=list)
     operational_errors: list[str] = Field(default_factory=list)
 
@@ -165,11 +173,19 @@ class InterpretationAttempt:
 
     def complete(self, reply: RecommendationReply) -> SavedRecommendationReply:
         if self.record.status != "unvalidated" or any(
-            (self.directory / name).exists() for name in ("result.json", "reply.txt")
+            (self.directory / name).exists()
+            for name in (
+                "result.json",
+                "reply.txt",
+                FINAL_REPLY_FILENAME,
+                FINAL_REPLY_HTML_FILENAME,
+            )
         ):
             raise AttemptStorageError(
                 f"Existing attempt outputs are preserved at {self.directory}."
             )
+        final_reply = render_final_reply(reply.result, source_url=reply.source_url)
+        final_reply_html = render_final_reply_html(reply.result, source_url=reply.source_url)
         try:
             _write_atomic(
                 self.directory,
@@ -177,6 +193,10 @@ class InterpretationAttempt:
                 reply.result.model_dump_json(indent=2).encode("utf-8"),
             )
             _write_atomic(self.directory, "reply.txt", reply.reply_he.encode("utf-8"))
+            _write_atomic(self.directory, FINAL_REPLY_FILENAME, final_reply.encode("utf-8"))
+            _write_atomic(
+                self.directory, FINAL_REPLY_HTML_FILENAME, final_reply_html.encode("utf-8")
+            )
             self._save_record(self.record.model_copy(update={"status": "succeeded"}))
         except (OSError, AttemptStorageError) as error:
             self.fail("storage", error)
@@ -184,5 +204,10 @@ class InterpretationAttempt:
                 f"Cannot commit result/reply success; partial attempt remains at {self.directory}."
             ) from error
         return SavedRecommendationReply(
-            result=reply.result, reply_he=reply.reply_he, attempt_directory=self.directory
+            result=reply.result,
+            reply_he=reply.reply_he,
+            source_url=reply.source_url,
+            attempt_directory=self.directory,
+            final_reply_md=final_reply,
+            final_reply_html=final_reply_html,
         )

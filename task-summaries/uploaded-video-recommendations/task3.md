@@ -12,7 +12,7 @@ remote model is `claude-sonnet-5.5`.
 | --- | --- |
 | 3.1-3.5 | The isolated Copilot adapter interprets evidence with the selected profile. The application validates the result, renders Hebrew, and saves each attempt separately. |
 | 3.6 | New extraction defaults to `targeted`. `text-only` sends only text. `multimodal` sends retained text and contact sheets of selected frames. |
-| 3.7 | The structured result groups steps and options under one procedure, keeps cautions separate, and preserves distinct picks and their citations. The CLI renders a readable Hebrew reply. |
+| 3.7 | The structured result groups steps and options under one procedure, keeps cautions separate, and preserves distinct picks and their citations. The CLI saves an evidence-rich `reply.txt` and reader-friendly `final-reply.md` and standalone `final-reply.html`. Both reader copies add English spellings next to reliably identified foreign names, include a source link when available, and omit the generic external-verification note. |
 | 3.8 | Bundles and replies record the evidence scope and distinguish no search, no match, and lookup failure. Reinterpretation preserves earlier attempts and does not collect evidence again. |
 | 3.9 | The first request returns a text draft and up to four specific visual questions. Each question needs a valid timed speech or subtitle cue. The prompt recognizes unresolved directions across languages. |
 | 3.10 | One local capture batch can keep the cited frame and add a later frame in the same cue. Each window is at most five seconds, with at most eight frames in one additional request. The application retains the text draft if the visual request fails. |
@@ -100,7 +100,9 @@ We added `src\reels_to_text\attempts.py`. Each attempt retains:
 | --- | --- |
 | `attempt.json` | Status, model, profile snapshot, effective instructions, and failure stage/type when applicable |
 | `result.json` | Validated structured recommendations |
-| `reply.txt` | Separate readable Hebrew reply in UTF-8 |
+| `reply.txt` | Evidence-rich readable Hebrew reply in UTF-8 |
+| `final-reply.md` | Reader-facing Hebrew copy with numbered recommendations and right-to-left list direction |
+| `final-reply.html` | Standalone, styled browser page with a copy button for RTL plain-text messages, including numbers, meaning-based emojis, bullets, and the source URL |
 | Contact sheets and mapping | Inspectable visual evidence actually prepared for that attempt |
 
 Model settings and profiles are snapshotted before asynchronous interpretation.

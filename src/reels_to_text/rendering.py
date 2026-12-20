@@ -107,6 +107,7 @@ class ReplyFormattingError(InterpretationError):
 class RecommendationReply(Contract):
     result: ExtractionResult
     reply_he: Text
+    source_url: Text | None = None
 
 
 def _require_hebrew(text: str, field: str) -> None:
@@ -225,4 +226,6 @@ def validate_and_render(
                 "\u05dc\u05d0 \u05e0\u05d1\u05d3\u05e7.",
             ]
         )
-    return RecommendationReply(result=result, reply_he="\n".join(lines))
+    return RecommendationReply(
+        result=result, reply_he="\n".join(lines), source_url=bundle.source.url
+    )

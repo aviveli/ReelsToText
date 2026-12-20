@@ -197,6 +197,8 @@ def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) 
                             "Return one resolution for each candidate_id. Include answer_he and "
                             "evidence_refs copied from selected frames only when the relevant "
                             "detail is readable; otherwise use null and an empty reference list. "
+                            "Include bilingual_names for names introduced in a readable answer, "
+                            "or an empty list if none apply. "
                             "Do not alter the validated draft."
                         ),
                     }

@@ -1728,6 +1728,7 @@ def test_provider_schema_simplification_keeps_shape_and_local_contract_unchanged
         "summary_he",
         "summary_evidence_refs",
         "cautions",
+        "bilingual_names",
     ]
     citation = schema["$defs"]["EvidenceReference"]
     assert citation["required"] == ["evidence_id", "timestamp_seconds"]

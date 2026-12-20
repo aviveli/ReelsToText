@@ -142,6 +142,24 @@ class Recommendation(Contract):
     evidence_refs: References
     details: list[RecommendationDetail] = Field(default_factory=list)
     uncertainty_notes: list[Text] = Field(default_factory=list)
+    reader_icon: (
+        Literal[
+            "waterfall",
+            "mountain",
+            "nature",
+            "old_town",
+            "nightlife",
+            "water_park",
+            "soup",
+            "food",
+            "coffee",
+            "shopping",
+            "hotel",
+            "transport",
+            "landmark",
+        ]
+        | None
+    ) = None
 
     @model_validator(mode="after")
     def check_unnamed_uncertainty(self) -> Self:
@@ -150,12 +168,18 @@ class Recommendation(Contract):
         return self
 
 
+class BilingualName(Contract):
+    hebrew: Text
+    english: Text
+
+
 class ExtractionResult(Contract):
     schema_version: ResultSchemaVersion
     recommendations: list[Recommendation]
     summary_he: Text | None = None
     summary_evidence_refs: References | None = None
     cautions: list[RecommendationCaution] = Field(default_factory=list)
+    bilingual_names: list[BilingualName] = Field(default_factory=list)
 
     def iter_references(self) -> Iterator[Citation]:
         if self.summary_evidence_refs is not None:

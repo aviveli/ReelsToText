@@ -34,6 +34,7 @@ from reels_to_text.agent_tools import (
 )
 from reels_to_text.attempts import AttemptRecord, SavedRecommendationReply
 from reels_to_text.copilot_adapter import CopilotSettings
+from reels_to_text.final_reply import FINAL_REPLY_FILENAME, FINAL_REPLY_HTML_FILENAME
 from reels_to_text.models import Contract, ExtractionResult
 from reels_to_text.sdk_lifecycle import (
     SubmissionHook,
@@ -247,13 +248,30 @@ class AgentDispatcher:
             directory = saved.attempt_directory.resolve(strict=True)
             if directory.parent != self.run_directory / "attempts":
                 raise ValueError("Saved interpretation must belong to this run.")
-            files = [directory / name for name in ("attempt.json", "result.json", "reply.txt")]
+            files = [
+                directory / name
+                for name in (
+                    "attempt.json",
+                    "result.json",
+                    "reply.txt",
+                    FINAL_REPLY_FILENAME,
+                    FINAL_REPLY_HTML_FILENAME,
+                )
+            ]
             if any(path.resolve(strict=True).parent != directory for path in files):
                 raise ValueError("Saved interpretation files must remain inside the attempt.")
             record = AttemptRecord.model_validate_json(files[0].read_text(encoding="utf-8"))
             result = ExtractionResult.model_validate_json(files[1].read_text(encoding="utf-8"))
             reply = files[2].read_text(encoding="utf-8")
-            if record.status != "succeeded" or result != saved.result or reply != saved.reply_he:
+            final_reply = files[3].read_text(encoding="utf-8")
+            final_reply_html = files[4].read_text(encoding="utf-8")
+            if (
+                record.status != "succeeded"
+                or result != saved.result
+                or reply != saved.reply_he
+                or final_reply != saved.final_reply_md
+                or final_reply_html != saved.final_reply_html
+            ):
                 raise ValueError("Saved outputs do not match durable successful interpretation.")
         except (OSError, ValueError, RuntimeError) as error:
             raise AgentError(

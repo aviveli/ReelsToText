@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -398,6 +399,158 @@ def test_extract_defaults_to_targeted_text_first_collection(monkeypatch, tmp_pat
         == 0
     )
     assert captured["frame_mode"] == "none"
+
+
+@pytest.mark.parametrize("media_setup", ["portable", "path", "explicit"])
+def test_extract_uses_checkout_defaults_unless_overridden(monkeypatch, tmp_path, media_setup):
+    monkeypatch.chdir(tmp_path)
+    portable_bin = Path(".tools/ffmpeg/ffmpeg-9.0.2-essentials_build/bin")
+    if media_setup != "path":
+        portable_bin.mkdir(parents=True)
+        (portable_bin / "ffmpeg.exe").touch()
+        (portable_bin / "ffprobe.exe").touch()
+
+    collector = Mock(return_value=tmp_path / "run")
+    interpret = Mock(return_value=0)
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collector)
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", interpret)
+
+    args = ["extract", "local video.mp4"]
+    if media_setup == "explicit":
+        args += [
+            "--output",
+            "custom-runs",
+            "--model",
+            "custom-model",
+            "--copilot-home",
+            "custom-home",
+            "--ffmpeg",
+            "custom-ffmpeg",
+            "--ffprobe",
+            "custom-ffprobe",
+        ]
+        expected = ("custom-runs", "custom-model", "custom-home")
+        expected_media = (Path("custom-ffmpeg"), Path("custom-ffprobe"))
+    else:
+        expected = (".tools/runs", ".tools/speech-models/ivrit-turbo", ".tools/copilot-home")
+        expected_media = (
+            (portable_bin / "ffmpeg.exe", portable_bin / "ffprobe.exe")
+            if media_setup == "portable"
+            else (Path("ffmpeg"), Path("ffprobe"))
+        )
+
+    assert main(args) == 0
+    output, model, home = map(Path, expected)
+    assert collector.call_args.args == (Path("local video.mp4"), output)
+    assert Path(collector.call_args.kwargs["speech_settings"].model) == model
+    assert Path(interpret.call_args.args[2].home) == home
+    tools = collector.call_args.kwargs["tools"]
+    assert (tools.ffmpeg, tools.ffprobe) == expected_media
+
+
+@pytest.mark.parametrize(
+    ("source", "url", "override_description"),
+    [
+        ("local video.mp4", "https://www.instagram.com/p/ABC_123/", False),
+        (
+            "https://instagram.com/reel/ABC_123/?igsh=x",
+            "https://www.instagram.com/reel/ABC_123/",
+            False,
+        ),
+        (
+            "https://instagram.com/p/ABC_123?igsh=x#fragment",
+            "https://www.instagram.com/p/ABC_123/",
+            False,
+        ),
+        ("https://instagram.com/reel/ABC_123/", "https://www.instagram.com/reel/ABC_123/", True),
+        (
+            "https://instagram.com/share/ShareToken?igsh=x",
+            "https://www.instagram.com/reel/ABC_123/",
+            False,
+        ),
+    ],
+)
+def test_extract_routes_url_or_local_file(source, url, override_description, monkeypatch, tmp_path):
+    local = Path(source) if "://" not in source else None
+    video = local if local is not None else tmp_path / "video.mp4"
+    provider_description = None if local is not None else tmp_path / "video.description"
+    download = Mock(return_value=(video, provider_description))
+    collector = Mock(return_value=tmp_path / "run")
+    interpret = Mock(return_value=0)
+    if "/share/" in source:
+        resolve = Mock(return_value=url)
+        monkeypatch.setattr("reels_to_text.cli.resolve_instagram_url", resolve)
+    monkeypatch.setattr("reels_to_text.cli.download_instagram_video", download)
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collector)
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", interpret)
+
+    args = _extract_input_args(source, tmp_path)
+    if local is not None:
+        args += ["--source-url", url]
+    if override_description:
+        args += ["--description-file", str(tmp_path / "supplied.txt")]
+    assert main(args) == 0
+    if "/share/" in source:
+        resolve.assert_called_once_with("https://www.instagram.com/share/ShareToken/")
+    if local is not None:
+        download.assert_not_called()
+    else:
+        download.assert_called_once_with(
+            url, tmp_path, use_provider_description=not override_description
+        )
+    assert collector.call_args.args == (video, tmp_path)
+    assert collector.call_args.kwargs["source_url"] == url
+    assert collector.call_args.kwargs["description_file"] == (
+        tmp_path / "supplied.txt" if override_description else provider_description
+    )
+    assert interpret.call_args.args[1] == video
+
+
+def _extract_input_args(source, tmp_path):
+    return [
+        "extract",
+        source,
+        "--output",
+        str(tmp_path),
+        "--model",
+        "local-model",
+        "--copilot-home",
+        str(tmp_path),
+    ]
+
+
+def test_extract_rejects_unsupported_url_and_reports_download_failure(
+    monkeypatch, tmp_path, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SOCLIP_API_KEY", raising=False)
+    collector = Mock()
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collector)
+    for url in ("https://example.com/p/ABC/", "https://instagram.com/stories/ABC/"):
+        with pytest.raises(SystemExit) as exc:
+            main(_extract_input_args(url, tmp_path))
+        assert exc.value.code == 2
+    assert main(_extract_input_args("https://instagram.com/reel/ABC/", tmp_path)) == 1
+    assert "Set SOCLIP_API_KEY" in capsys.readouterr().err
+    collector.assert_not_called()
+
+
+def test_unresolved_share_does_not_use_soclip(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "reels_to_text.cli.resolve_instagram_url",
+        Mock(side_effect=MediaStageError("download", "Share link could not be resolved.")),
+    )
+    download = Mock()
+    monkeypatch.setattr("reels_to_text.cli.download_instagram_video", download)
+    assert main(_extract_input_args("https://instagram.com/share/ABC/", tmp_path)) == 1
+    assert "Share link could not be resolved." in capsys.readouterr().err
+    download.assert_not_called()
 
 
 def test_targeted_extract_rejects_interval_sampling(monkeypatch, tmp_path):

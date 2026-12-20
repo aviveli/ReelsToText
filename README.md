@@ -548,12 +548,51 @@ generalization. The reports do not score semantic quality or select a winner.
 
 ## Extraction and re-interpretation
 
-Complete the local speech-model setup and enable FFmpeg as described below.
-Use an **already authenticated** Copilot home; the verified local setup uses
-`.tools\copilot-home`. Interpretation sends selected speech, subtitles, and
+From the checkout root, `extract` defaults to `.tools\runs` for `--output`,
+`.tools\speech-models\ivrit-turbo` for `--model`, and `.tools\copilot-home`
+for `--copilot-home`. Complete the local speech-model setup and sign in to
+Copilot first. If the documented project-local FFmpeg pair is installed,
+`extract` uses it automatically; otherwise it uses `ffmpeg` and `ffprobe`
+from `PATH`. Explicit flags override these defaults.
+
+Interpretation sends selected speech, subtitles, and
 supplied or retained post descriptions to Copilot and consumes provider usage.
 Depending on the scope, it can also send contact sheets of selected frames.
 Interpretation does not download media, follow evidence links, or fetch source URLs.
+
+`extract` accepts either a local video path or a public HTTPS Instagram URL
+with `/reel/`, `/p/`, or `/share/` as its first argument. The CLI resolves a
+share link on Instagram without signing in and sends only the direct reel or
+post URL to SoClip. If Instagram does not redirect to a supported URL, open
+the link in a browser and copy the direct URL. A local path skips SoClip, even
+if `--source-url` supplies provenance. For URL input, omit `--source-url`.
+On Windows, `extract` automatically uses the project-local protected key at
+`.tools\soclip-api-key.dpapi`. `SOCLIP_API_KEY` overrides that file and can be
+used on other platforms. To save or replace the key, run once from the checkout
+root as the Windows user who will run `extract`:
+
+```powershell
+New-Item -ItemType Directory -Force '.tools' | Out-Null
+Read-Host 'SoClip API key' -AsSecureString |
+  ConvertFrom-SecureString |
+  Set-Content -LiteralPath '.tools\soclip-api-key.dpapi'
+```
+
+Then run without setting a key in each terminal:
+
+```powershell
+$url = Read-Host 'Paste a public Instagram reel, post, or share URL'
+.\.venv\Scripts\reels-to-text.exe extract $url
+```
+
+The URL route sends the canonical public Instagram URL to SoClip. It uses one
+resolution (2 credits) per invocation with no automatic retries. It saves the
+first downloadable MP4 under `OUTPUT\downloads\reel-*\video.mp4`. Photo-only
+posts fail without starting interpretation. Extraction uses the returned post text
+when available, unless you pass `--description-file`. The provider text may be
+incomplete; it is not a subtitle track. The normal 180-second video limit still
+applies. Reuse the printed MP4 path and optional neighboring `video.description`
+to retry locally without spending more SoClip credits. Keep downloads private.
 
 ```powershell
 $copilotHome = '.tools\copilot-home'
@@ -571,8 +610,8 @@ Replace the run placeholder with the directory printed by `extract` (or an
 existing `collect-evidence` run). `extract` collects evidence into a new unique
 run, then interprets the committed bundle. Optional `--description-file`,
 `--subtitles`, and `--source-url`, plus frame/media/speech settings, match
-`collect-evidence`. `--model` is the **local speech-model directory**, required
-for extraction; `--copilot-model` is the **remote vision model**, defaulting to
+`collect-evidence`. `--model` selects the **local speech-model directory**;
+`--copilot-model` is the **remote vision model**, defaulting to
 `claude-sonnet-5.5` for both commands. `--interpretation-timeout` changes the
 default 180-second interpretation deadline. Extraction accepts videos up to
 180 seconds.
@@ -863,6 +902,8 @@ Each unique `attempt-*` directory retains its own contact sheets/mapping plus:
 | `attempt.json` | Versioned status, selected model, complete profile snapshot, effective profile/system instructions, and failure stage/type when applicable. |
 | `result.json` | Validated structured extraction result, without the reply wrapper. |
 | `reply.txt` | The separate readable Hebrew reply, encoded as UTF-8. |
+| `final-reply.md` | A Hebrew reading copy with numbered recommendations, subtitles, and relevant icons, without the evidence IDs or video timecodes. |
+| `final-reply.html` | A standalone, browser-ready Hebrew page with RTL numbering, styled recommendations, and a clickable source link when available. Open it directly in a browser; no Markdown converter is needed. |
 
 Model settings and profiles are snapshotted before asynchronous interpretation.
 Raw-instruction calls record those instructions with a null structured profile.
@@ -872,7 +913,7 @@ content; keep the output directory outside Git.
 
 Outputs are written to exclusive temporary files, flushed and `fsync`ed, then
 atomically replaced. The canonical `attempt.json` is committed as `succeeded`
-**last**, after both outputs are committed; a valid empty extraction follows the
+**last**, after the output files are committed; a valid empty extraction follows the
 same rule. Only that canonical success status denotes a completed extraction:
 `pending`, `unvalidated`, partial output files, and `*.pending` files do not.
 Failed attempts record their failure stage and exception type, not provider error
