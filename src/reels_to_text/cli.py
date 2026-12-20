@@ -20,7 +20,7 @@ from reels_to_text.extraction import extract_bundle, reinterpret_bundle, resolve
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.interpretation import EvidenceScope, InterpretationError
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
-from reels_to_text.models import FrameEvidence, PostDescriptionEvidence
+from reels_to_text.models import DescriptionOrigin, FrameEvidence, PostDescriptionEvidence
 from reels_to_text.profiles import ExtractionProfile, load_profile
 from reels_to_text.soclip import (
     download_instagram_video,
@@ -104,6 +104,8 @@ def _extract_run(
     profile: ExtractionProfile,
     evidence_scope: EvidenceScope,
     tools: MediaTools,
+    *,
+    url_downloaded: bool = False,
 ) -> int:
     visual_disclosure = {
         "targeted": (
@@ -115,10 +117,16 @@ def _extract_run(
             "Full multimodal scope can send contact sheets of up to 40 selected frames."
         ),
     }[evidence_scope]
+    source_disclosure = (
+        "The input Instagram URL was sent to SoClip for download; other source URLs and links "
+        "are not fetched."
+        if url_downloaded
+        else "Source URLs and links are not fetched."
+    )
     print(
         f"Remote interpretation: scope={evidence_scope}. Selected speech, subtitles, and any "
         "supplied post descriptions can be sent to Copilot and consume provider usage. "
-        f"{visual_disclosure} Source URLs and links are not fetched.",
+        f"{visual_disclosure} {source_disclosure}",
         file=sys.stderr,
         flush=True,
     )
@@ -576,7 +584,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if isinstance(item, FrameEvidence):
                     print(f"{item.id}: {item.timestamp_seconds:.6f}s; {item.path}")
                 elif isinstance(item, PostDescriptionEvidence):
-                    print(f"{item.id}: untimed user-supplied description (not live-post verified).")
+                    origin = (
+                        "SoClip-provided post title"
+                        if item.origin == "soclip"
+                        else "user-supplied description"
+                    )
+                    print(f"{item.id}: untimed {origin} (not live-post verified).")
                     print(item.text)
                 else:
                     print(
@@ -645,6 +658,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             except ValidationError as error:
                 parser.error(f"Invalid transcription settings: {error}")
+        description_origin: DescriptionOrigin = "user_supplied"
         try:
             if instagram_url is not None:
                 args.source_url = resolve_instagram_url(instagram_url)
@@ -661,6 +675,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
                 if args.description_file is None:
                     args.description_file = downloaded_description
+                    if downloaded_description is not None:
+                        description_origin = "soclip"
                 print(f"Downloaded video saved at {args.video}.", file=sys.stderr)
             if args.command in ("collect-evidence", "extract"):
                 assert speech_settings is not None
@@ -672,6 +688,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     tools=tools,
                     supplied_subtitles=args.subtitles,
                     description_file=args.description_file,
+                    description_origin=description_origin,
                     source_url=args.source_url,
                     request_subtitle_lookup=args.lookup_subtitles,
                     frame_mode=args.frame_mode,
@@ -705,6 +722,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         profile,
                         args.evidence_scope,
                         tools,
+                        url_downloaded=instagram_url is not None,
                     )
                 print(f"Evidence bundle saved at {run}.")
                 print(

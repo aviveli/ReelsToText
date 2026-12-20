@@ -6,8 +6,8 @@ from unittest.mock import Mock
 import pytest
 
 from reels_to_text.bundles import RunManifest
-from reels_to_text.cli import main
-from reels_to_text.media import MediaStageError, ProbedVideo
+from reels_to_text.cli import _extract_run, main
+from reels_to_text.media import MediaStageError, MediaTools, ProbedVideo
 from reels_to_text.models import EvidenceBundle, FrameEvidence
 from reels_to_text.speech import TranscriptionResult
 from reels_to_text.subtitles import SubtitleCollection, SubtitleTrackResult
@@ -473,7 +473,9 @@ def test_extract_uses_checkout_defaults_unless_overridden(monkeypatch, tmp_path,
         ),
     ],
 )
-def test_extract_routes_url_or_local_file(source, url, override_description, monkeypatch, tmp_path):
+def test_extract_routes_url_or_local_file(
+    source, url, override_description, monkeypatch, tmp_path
+):
     local = Path(source) if "://" not in source else None
     video = local if local is not None else tmp_path / "video.mp4"
     provider_description = None if local is not None else tmp_path / "video.description"
@@ -506,10 +508,49 @@ def test_extract_routes_url_or_local_file(source, url, override_description, mon
         )
     assert collector.call_args.args == (video, tmp_path)
     assert collector.call_args.kwargs["source_url"] == url
+    assert collector.call_args.kwargs["description_origin"] == (
+        "soclip" if local is None and not override_description else "user_supplied"
+    )
     assert collector.call_args.kwargs["description_file"] == (
         tmp_path / "supplied.txt" if override_description else provider_description
     )
     assert interpret.call_args.args[1] == video
+    assert interpret.call_args.kwargs["url_downloaded"] is (local is None)
+
+
+@pytest.mark.parametrize(
+    ("url_downloaded", "expected"),
+    [
+        (True, "The input Instagram URL was sent to SoClip for download"),
+        (False, "Source URLs and links are not fetched."),
+    ],
+)
+def test_extract_discloses_source_url_access(
+    url_downloaded, expected, monkeypatch, tmp_path, capsys
+):
+    async def extract(*_args, **_kwargs):
+        return SimpleNamespace(
+            reply_he="",
+            attempt_directory=tmp_path,
+            cleanup_errors=[],
+            operational_errors=[],
+        )
+
+    monkeypatch.setattr("reels_to_text.cli.extract_bundle", extract)
+
+    assert (
+        _extract_run(
+            tmp_path,
+            tmp_path / "video.mp4",
+            None,
+            None,
+            "targeted",
+            MediaTools(),
+            url_downloaded=url_downloaded,
+        )
+        == 0
+    )
+    assert expected in capsys.readouterr().err
 
 
 def _extract_input_args(source, tmp_path):

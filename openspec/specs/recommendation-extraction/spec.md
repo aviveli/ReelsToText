@@ -89,7 +89,7 @@ The system SHALL save a concise Hebrew summary and distinct evidenced picks for 
 - **AND** the shop remains distinct from the product list
 
 ### Requirement: Evidence-backed details and uncertainty
-Each recommendation SHALL cite evidence included in the attempt: timed references for speech/subtitles/frames, untimed references for descriptions. Description-only support SHALL be allowed. Names and every included claim MUST be supported by those citations; unknown details SHALL remain absent. Conflicts MUST be flagged rather than resolved by assuming source authority or inventing facts.
+Each recommendation SHALL cite evidence included in the attempt: timed references for speech/subtitles/frames and untimed references for descriptions. Names and claims MUST be supported by citations. Unknown details MUST remain absent. Reader-only spelling can use general knowledge only when evidence and context clearly identify the name. It MUST NOT add an entity or change the recommendation. Flag conflicts without inventing facts.
 
 #### Scenario: Missing location
 - **WHEN** a restaurant is recommended but its location is not stated in collected evidence
@@ -192,6 +192,23 @@ The normal reply SHALL be readable Hebrew text, not raw structured data. It MUST
 - **WHEN** interpretation uses text-supported mode
 - **THEN** the Hebrew reply states that video visuals were not analysed and visual-only names or details may be missing
 - **AND** it does not imply that burned-in words were read as a subtitle file
+
+### Requirement: Reader copies retain attribution
+The system SHALL save Markdown and HTML reader copies from validated results. Both copies MUST retain source attribution and description-only name uncertainty, state that details were not checked against external sources, and disclose that English spellings of foreign names can be approximate. They MUST NOT imply that the reader copy contains evidence citations or video timestamps.
+
+#### Scenario: Reader copy shows claims from several sources
+- **WHEN** one recommendation contains claims from the video and the supplied post description
+- **THEN** the reader copies preserve the source attribution for each claim
+- **AND** they state that the details were not checked against external sources
+
+#### Scenario: A name appears only in the description
+- **WHEN** a recommendation name appears only in the supplied description
+- **THEN** both reader copies retain the uncertainty note that identifies the description as its source
+
+#### Scenario: Reader copy adds an English spelling
+- **WHEN** a reader copy adds a conventional English spelling based on a clear phonetic and contextual match
+- **THEN** it discloses that foreign-name spellings can be approximate
+- **AND** it does not add a new entity or alter the evidence-rich reply
 
 ### Requirement: Explicit empty extraction
 The system SHALL treat a valid result containing no positive recommendations as successful empty extraction and state that outcome in Hebrew.

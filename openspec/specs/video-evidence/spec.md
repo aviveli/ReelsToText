@@ -21,6 +21,26 @@ The system SHALL accept a readable local video with a finite positive duration o
 - **WHEN** the source is missing, unreadable, undecodable, or has no valid positive duration
 - **THEN** processing stops with an explicit input error and no successful result
 
+### Requirement: Explicit public Instagram URL acquisition
+The system SHALL accept an explicitly supplied public Instagram reel, post, or share URL and acquire its video through SoClip. It MUST NOT use browser sessions, cookies, or login access. Each invocation MUST make one SoClip resolution request without automatic retries. Share-link resolution MUST stop after four redirects. API responses MUST stay within 256 KiB, video downloads MUST stay within 128 MiB, and the complete request and download MUST stay within 120 seconds.
+
+#### Scenario: User supplies a supported public URL
+- **WHEN** a user supplies a public Instagram `/reel/`, `/p/`, or `/share/` URL as the `extract` input
+- **THEN** the system sends the canonical direct URL to SoClip and retains the downloaded MP4 under the output directory
+- **AND** interpretation starts only after the video passes local validation
+
+#### Scenario: User supplies a provenance-only URL
+- **WHEN** a user supplies a local video and a source URL only for provenance
+- **THEN** the system does not send that URL to SoClip or fetch it
+
+#### Scenario: SoClip returns an unsafe redirect or oversized response
+- **WHEN** SoClip or its media host returns a non-HTTPS redirect or exceeds a response limit
+- **THEN** acquisition fails, partial downloads are removed, and interpretation does not start
+
+#### Scenario: URL acquisition fails
+- **WHEN** a share link cannot resolve or SoClip cannot provide an MP4
+- **THEN** the system reports acquisition failure without a successful extraction
+
 ### Requirement: Timestamped speech evidence
 The system SHALL complete subtitle discovery before starting local English/Hebrew speech recognition. It SHALL use recognition when captions are absent or inadequate and support supplementary recognition when caption coverage is uncertain. Speech MUST retain original-language text and video-relative timestamps. Missing audio SHALL be recorded as absent evidence, not a transcription failure.
 
@@ -113,15 +133,24 @@ In targeted mode, the system SHALL collect frames only within bounded windows ar
 - **AND** the system does not start another pass
 
 ### Requirement: Separate optional post-description evidence
-The system SHALL accept an optional local UTF-8 post/reel description (BOM allowed; at most 64 KiB) as separate untimed evidence associated with the video by the user. It MUST retain the text, a stable identifier, supplied-file path/SHA-256 identity, and optional source URL. It MUST NOT fabricate video timestamps, silently truncate input, or present the text as verified live-post content.
+The system SHALL retain optional user-supplied UTF-8 descriptions and titles returned by explicit SoClip acquisition as separate untimed evidence. User-supplied files MUST accept an optional BOM and stay within 64 KiB. Each item MUST retain its origin, text, stable identifier, source path/SHA-256 identity, and optional source URL. The system MUST NOT fabricate video timestamps, silently truncate input, or present description text as verified live-post content.
 
-#### Scenario: Supplied description contains additional information
+#### Scenario: User-supplied description contains additional information
 - **WHEN** a valid description file contains place names or details absent from the video evidence
 - **THEN** its text and provenance are collected separately for interpretation
 - **AND** its evidence identifier has no fabricated video timestamp
 
-#### Scenario: No description is supplied
-- **WHEN** the user supplies a video, optionally with a provenance-only source URL, but no description file or explicit online subtitle-lookup request
+#### Scenario: SoClip returns a post title
+- **WHEN** explicit Instagram URL acquisition returns a title and the user supplies no description file
+- **THEN** the title is retained as untimed description evidence with `soclip` origin
+- **AND** inspection does not label the title as user-supplied
+
+#### Scenario: User description overrides the provider title
+- **WHEN** the user supplies a description file with an Instagram URL
+- **THEN** the file is retained with `user_supplied` origin instead of the SoClip title
+
+#### Scenario: No description is available
+- **WHEN** the user supplies a local video with only a provenance URL and no description file or explicit subtitle-lookup request
 - **THEN** description evidence is recorded as absent and video processing can continue
 - **AND** the system does not fetch the URL or invent a description
 
@@ -135,7 +164,7 @@ The system SHALL accept an optional local UTF-8 post/reel description (BOM allow
 - **THEN** those URLs remain text evidence and do not trigger acquisition requests
 
 ### Requirement: Inspectable evidence bundle
-The system SHALL retain source identity, duration, collected text, provenance, evidence identifiers, lookup outcomes, routing reasons, and evidence scope. It SHALL retain collected frames and capture provenance. Source URLs MUST remain provenance-only unless a separate subtitle-lookup request authorizes retrieval.
+The system SHALL retain source identity, duration, collected text, provenance, evidence identifiers, lookup outcomes, routing reasons, and evidence scope. It SHALL retain collected frames and capture provenance. Source URLs MUST remain provenance-only unless the user explicitly supplies an Instagram URL for acquisition or requests subtitle lookup.
 
 #### Scenario: Evidence is collected successfully
 - **WHEN** evidence collection completes

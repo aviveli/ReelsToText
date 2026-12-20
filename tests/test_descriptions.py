@@ -41,10 +41,20 @@ def test_multilingual_text_is_untimed_preserved_and_hashed_as_original_bytes(
     assert item.source.path == str(source.resolve())
     assert item.source.sha256 == hashlib.sha256(raw).hexdigest()
     assert item.source.url == "https://example.invalid/reel/source"
+    assert item.origin == "user_supplied"
     assert item.kind == "post_description"
     assert not any("seconds" in key or "timestamp" in key for key in item.model_dump())
     assert source.read_bytes() == raw
     network.assert_not_called()
+
+
+def test_provider_description_origin_is_retained(tmp_path):
+    source = tmp_path / "provider-title.txt"
+    source.write_text("Provider title", encoding="utf-8")
+
+    item = collect_description(source, origin="soclip").evidence[0]
+
+    assert item.origin == "soclip"
 
 
 def test_links_and_instructions_remain_text_only(tmp_path, monkeypatch):

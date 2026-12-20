@@ -56,6 +56,18 @@ _SOURCE_ONLY_NOTE = re.compile(
 )
 
 
+_READER_NOTE = (
+    "\u05d4\u05e4\u05e8\u05d8\u05d9\u05dd \u05de\u05d1\u05d5\u05e1\u05e1\u05d9\u05dd "
+    "\u05e2\u05dc \u05d4\u05e1\u05e8\u05d8\u05d5\u05df \u05d0\u05d5 \u05e2\u05dc "
+    "\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e4\u05d5\u05e1\u05d8 \u05e9\u05e1\u05d5\u05e4\u05e7 "
+    "\u05d5\u05dc\u05d0 \u05d0\u05d5\u05de\u05ea\u05d5 \u05de\u05d5\u05dc \u05de\u05e7\u05d5\u05e8 "
+    "\u05d7\u05d9\u05e6\u05d5\u05e0\u05d9. "
+    "\u05d0\u05d9\u05d5\u05ea \u05d1\u05d0\u05e0\u05d2\u05dc\u05d9\u05ea "
+    "\u05dc\u05e9\u05de\u05d5\u05ea \u05d6\u05e8\u05d9\u05dd \u05d9\u05db\u05d5\u05dc "
+    "\u05dc\u05d4\u05d9\u05d5\u05ea \u05de\u05e9\u05d5\u05e2\u05e8."
+)
+
+
 def _name_formatter(names: list[BilingualName]) -> Callable[[str], str]:
     spellings: dict[str, set[tuple[str, str]]] = {}
     for name in names:
@@ -112,14 +124,29 @@ def render_final_reply(result: ExtractionResult, *, source_url: str | None = Non
     return _render_reader_content(result, source_url=source_url, html_headings=False)
 
 
+def _is_safe_source_url(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            return False
+        _ = parsed.port
+        return True
+    except ValueError:
+        return False
+
+
 def _render_reader_content(
     result: ExtractionResult, *, source_url: str | None, html_headings: bool
 ) -> str:
     format_names = _name_formatter(result.bilingual_names)
 
     def _prose(text: str) -> str:
-        clean_text = _SOURCE_ASIDE.sub("", _SOURCE_PREFIX.sub(r"\1", text))
-        return format_names(" ".join(clean_text.split()))
+        return format_names(" ".join(text.split()))
 
     def heading(level: int, label: str) -> str:
         return f"<h{level}>{label}</h{level}>" if html_headings else f"{'#' * level} {label}"
@@ -151,11 +178,7 @@ def _render_reader_content(
                 for detail in recommendation.details
             )
             lines.append("</ul>")
-        notes = [
-            note
-            for note in recommendation.uncertainty_notes
-            if recommendation.name is None or not _SOURCE_ONLY_NOTE.fullmatch(note)
-        ]
+        notes = recommendation.uncertainty_notes
         if notes:
             lines.extend(
                 f"<p><strong>\u05d0\u05d9-\u05d5\u05d3\u05d0\u05d5\u05ea:</strong> "
@@ -187,7 +210,7 @@ def _render_reader_content(
         lines.extend(f"<li>{_prose(caution.description_he)}</li>" for caution in result.cautions)
         lines.extend(["</ul>", ""])
 
-    if source_url is not None and urlsplit(source_url).scheme in {"http", "https"}:
+    if source_url is not None and _is_safe_source_url(source_url):
         lines.extend(
             [
                 f'<p dir="rtl">\U0001f3ac <a href="{escape(source_url)}">'
@@ -195,6 +218,7 @@ def _render_reader_content(
                 "",
             ]
         )
+    lines.extend(["", f'<p dir="rtl">{_prose(_READER_NOTE)}</p>', ""])
     return "\n".join(lines).rstrip("\n")
 
 

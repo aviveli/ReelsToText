@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -104,6 +105,12 @@ def test_reader_version_omits_citations_and_keeps_actionable_details(prepared):
     result = reply.result.model_dump()
     recommendation = result["recommendations"][0]
     note = "\u05d4\u05e9\u05e2\u05d5\u05ea \u05dc\u05d0 \u05d5\u05d3\u05d0\u05d9\u05d5\u05ea."
+    source_only_note = (
+        "\u05d4\u05e9\u05dd Waterfall Cafe \u05de\u05d5\u05e4\u05d9\u05e2 "
+        "\u05e8\u05e7 \u05d1\u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e4\u05d5\u05e1\u05d8 "
+        "\u05e9\u05e1\u05d5\u05e4\u05e7 \u05d5\u05dc\u05d0 \u05e0\u05d0\u05de\u05e8 "
+        "\u05d1\u05d5\u05d5\u05d9\u05d3\u05d0\u05d5."
+    )
     recommendation.update(
         {
             "description_he": (
@@ -134,7 +141,12 @@ def test_reader_version_omits_citations_and_keeps_actionable_details(prepared):
         ],
     )
     result["recommendations"].append(
-        {**recommendation, "name": "Waterfall Cafe", "reader_icon": "waterfall"}
+        {
+            **recommendation,
+            "name": "Waterfall Cafe",
+            "reader_icon": "waterfall",
+            "uncertainty_notes": [note, source_only_note],
+        }
     )
     attempt = create()
     saved = attempt.complete(
@@ -145,7 +157,9 @@ def test_reader_version_omits_citations_and_keeps_actionable_details(prepared):
     assert '<ol dir="rtl">' in markdown
     assert '<li dir="rtl">\n<strong>\u2615 Harbor Cafe</strong>' in markdown
     assert (
+        "\u05dc\u05e4\u05d9 \u05d4\u05e1\u05e8\u05d8\u05d5\u05df, "
         "\u05de\u05e7\u05d5\u05dd \u05de\u05d5\u05de\u05dc\u05e5. "
+        "\u05dc\u05e4\u05d9 \u05ea\u05d9\u05d0\u05d5\u05e8 \u05d4\u05e4\u05d5\u05e1\u05d8, "
         "\u05db\u05d3\u05d0\u05d9 \u05dc\u05d1\u05d5\u05d0.</p>" in markdown
     )
     assert (
@@ -155,10 +169,17 @@ def test_reader_version_omits_citations_and_keeps_actionable_details(prepared):
     assert "<script>" not in markdown
     assert f"<strong>\u05d0\u05d9-\u05d5\u05d3\u05d0\u05d5\u05ea:</strong> {note}</p>" in markdown
     assert (
+        f"<strong>\u05d0\u05d9-\u05d5\u05d3\u05d0\u05d5\u05ea:</strong> {source_only_note}</p>"
+        in markdown
+    )
+    assert (
         '## \u05d0\u05d6\u05d4\u05e8\u05d5\u05ea\n\n<ul dir="rtl">\n'
         "<li>\u05e2\u05d5\u05de\u05e1</li>" in markdown
     )
-    assert "\u05d4\u05de\u05d9\u05d3\u05e2 \u05dc\u05d0 \u05d0\u05d5\u05de\u05ea" not in markdown
+    reader_notice = (
+        "\u05d4\u05e4\u05e8\u05d8\u05d9\u05dd \u05de\u05d1\u05d5\u05e1\u05e1\u05d9\u05dd"
+    )
+    assert reader_notice in markdown
     html = (attempt.directory / FINAL_REPLY_HTML_FILENAME).read_text("utf-8")
     assert html.startswith('<!doctype html>\n<html lang="he" dir="rtl">')
     assert "<style>" in html
@@ -170,15 +191,50 @@ def test_reader_version_omits_citations_and_keeps_actionable_details(prepared):
     assert 'id="copy-message"' in html
     assert "recommendation-number" not in markdown
     assert "viewport" in html
-    assert "\u05d4\u05de\u05d9\u05d3\u05e2 \u05dc\u05d0 \u05d0\u05d5\u05de\u05ea" not in html
+    assert reader_notice in html
+    assert "\u05dc\u05e4\u05d9 \u05d4\u05e1\u05e8\u05d8\u05d5\u05df" in html
     for audit_detail in (
-        "\u05dc\u05e4\u05d9 \u05d4\u05e1\u05e8\u05d8\u05d5\u05df",
         "speech-1",
         "description-1",
         "00:03",
     ):
         assert audit_detail not in markdown
     assert (attempt.directory / "reply.txt").read_text("utf-8") == reply.reply_he
+
+
+def test_malformed_source_url_does_not_break_attempt_save(prepared):
+    create, reply, _, _ = prepared
+    attempt = create()
+    saved = attempt.complete(reply.model_copy(update={"source_url": "https://[oops/reel"}))
+
+    assert _record(attempt).status == "succeeded"
+    assert "<a " not in saved.final_reply_md
+    assert "<a " not in saved.final_reply_html
+    assert (attempt.directory / "result.json").is_file()
+    assert (attempt.directory / "reply.txt").is_file()
+
+
+def test_reader_formatting_failure_preserves_raw_outputs_and_marks_attempt_failed(
+    prepared, monkeypatch
+):
+    create, reply, _, _ = prepared
+    attempt = create()
+    monkeypatch.setattr(
+        storage,
+        "render_final_reply",
+        Mock(side_effect=ValueError("invalid reader output")),
+    )
+
+    with pytest.raises(AttemptStorageError, match="Cannot format the saved result"):
+        attempt.complete(reply)
+
+    record = _record(attempt)
+    assert record.status == "failed"
+    assert record.failure_stage == "formatting"
+    assert (attempt.directory / "result.json").is_file()
+    assert (attempt.directory / "reply.txt").read_text("utf-8") == reply.reply_he
+    assert not (attempt.directory / "final-reply.md").exists()
+    assert not (attempt.directory / FINAL_REPLY_HTML_FILENAME).exists()
 
 
 def test_reader_version_adds_bilingual_names_without_changing_evidence_reply(prepared):

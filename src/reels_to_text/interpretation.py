@@ -86,8 +86,9 @@ def interpretation_instructions(*, evidence_matching: bool = False) -> str:
         + list_grounding
         + "If there are no positive recommendations in the selected categories, return an empty "
         "recommendations list rather than inventing entries. "
-        "Descriptions are unverified user-supplied post_description evidence, not speech, "
-        "subtitles, or verified live-post content. They have no video timestamps. "
+        "Descriptions are unverified post_description evidence supplied by the user or SoClip, "
+        "not speech, subtitles, or verified live-post content. Their origin is recorded in "
+        "the evidence. They have no video timestamps. "
         "Each recommendation and each optional detail must have nonempty evidence_refs. "
         "Cite original evidence identifiers, never sheet identifiers. Timed citations require "
         "actual supplied video-relative timestamp_seconds within the video duration; "

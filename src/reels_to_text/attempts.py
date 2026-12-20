@@ -184,8 +184,6 @@ class InterpretationAttempt:
             raise AttemptStorageError(
                 f"Existing attempt outputs are preserved at {self.directory}."
             )
-        final_reply = render_final_reply(reply.result, source_url=reply.source_url)
-        final_reply_html = render_final_reply_html(reply.result, source_url=reply.source_url)
         try:
             _write_atomic(
                 self.directory,
@@ -193,6 +191,20 @@ class InterpretationAttempt:
                 reply.result.model_dump_json(indent=2).encode("utf-8"),
             )
             _write_atomic(self.directory, "reply.txt", reply.reply_he.encode("utf-8"))
+        except (OSError, AttemptStorageError) as error:
+            self.fail("storage", error)
+            raise AttemptStorageError(
+                f"Cannot commit result/reply success; partial attempt remains at {self.directory}."
+            ) from error
+        try:
+            final_reply = render_final_reply(reply.result, source_url=reply.source_url)
+            final_reply_html = render_final_reply_html(reply.result, source_url=reply.source_url)
+        except ValueError as error:
+            self.fail("formatting", error)
+            raise AttemptStorageError(
+                f"Cannot format the saved result; attempt remains at {self.directory}."
+            ) from error
+        try:
             _write_atomic(self.directory, FINAL_REPLY_FILENAME, final_reply.encode("utf-8"))
             _write_atomic(
                 self.directory, FINAL_REPLY_HTML_FILENAME, final_reply_html.encode("utf-8")
