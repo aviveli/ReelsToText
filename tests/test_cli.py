@@ -452,40 +452,66 @@ def test_extract_uses_checkout_defaults_unless_overridden(monkeypatch, tmp_path,
 
 
 @pytest.mark.parametrize(
-    ("source", "url", "override_description"),
+    ("source", "url", "platform", "share_url", "override_description"),
     [
-        ("local video.mp4", "https://www.instagram.com/p/ABC_123/", False),
+        ("local video.mp4", "https://vt.tiktok.com/Demo123/", None, None, False),
         (
             "https://instagram.com/reel/ABC_123/?igsh=x",
             "https://www.instagram.com/reel/ABC_123/",
+            "Instagram",
+            None,
             False,
         ),
         (
             "https://instagram.com/p/ABC_123?igsh=x#fragment",
             "https://www.instagram.com/p/ABC_123/",
+            "Instagram",
+            None,
             False,
         ),
-        ("https://instagram.com/reel/ABC_123/", "https://www.instagram.com/reel/ABC_123/", True),
+        (
+            "https://instagram.com/reel/ABC_123/",
+            "https://www.instagram.com/reel/ABC_123/",
+            "Instagram",
+            None,
+            True,
+        ),
         (
             "https://instagram.com/share/ShareToken?igsh=x",
             "https://www.instagram.com/reel/ABC_123/",
+            "Instagram",
+            "https://www.instagram.com/share/ShareToken/",
+            False,
+        ),
+        (
+            "https://vt.tiktok.com/Demo123/?utm_source=app",
+            "https://www.tiktok.com/@demo/video/1234567890123456789",
+            "TikTok",
+            "https://vt.tiktok.com/Demo123/",
+            False,
+        ),
+        (
+            "https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true&ref=app",
+            "https://www.facebook.com/reel/1234567890/",
+            "Facebook",
+            "https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true",
             False,
         ),
     ],
 )
 def test_extract_routes_url_or_local_file(
-    source, url, override_description, monkeypatch, tmp_path
+    source, url, platform, share_url, override_description, monkeypatch, tmp_path, capsys
 ):
-    local = Path(source) if "://" not in source else None
+    local = Path(source) if platform is None else None
     video = local if local is not None else tmp_path / "video.mp4"
     provider_description = None if local is not None else tmp_path / "video.description"
     download = Mock(return_value=(video, provider_description))
     collector = Mock(return_value=tmp_path / "run")
     interpret = Mock(return_value=0)
-    if "/share/" in source:
+    if share_url is not None or local is not None:
         resolve = Mock(return_value=url)
-        monkeypatch.setattr("reels_to_text.cli.resolve_instagram_url", resolve)
-    monkeypatch.setattr("reels_to_text.cli.download_instagram_video", download)
+        monkeypatch.setattr("reels_to_text.cli.resolve_social_video_url", resolve)
+    monkeypatch.setattr("reels_to_text.cli.download_social_video", download)
     monkeypatch.setattr("reels_to_text.cli.collect_evidence", collector)
     monkeypatch.setattr(
         "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
@@ -498,14 +524,18 @@ def test_extract_routes_url_or_local_file(
     if override_description:
         args += ["--description-file", str(tmp_path / "supplied.txt")]
     assert main(args) == 0
-    if "/share/" in source:
-        resolve.assert_called_once_with("https://www.instagram.com/share/ShareToken/")
+    disclosure = capsys.readouterr().err
+    if share_url is not None:
+        resolve.assert_called_once_with(share_url)
     if local is not None:
+        resolve.assert_not_called()
         download.assert_not_called()
+        assert "Remote download:" not in disclosure
     else:
         download.assert_called_once_with(
             url, tmp_path, use_provider_description=not override_description
         )
+        assert f"sending the public {platform} URL to SoClip" in disclosure
     assert collector.call_args.args == (video, tmp_path)
     assert collector.call_args.kwargs["source_url"] == url
     assert collector.call_args.kwargs["description_origin"] == (
@@ -515,18 +545,20 @@ def test_extract_routes_url_or_local_file(
         tmp_path / "supplied.txt" if override_description else provider_description
     )
     assert interpret.call_args.args[1] == video
-    assert interpret.call_args.kwargs["url_downloaded"] is (local is None)
+    assert interpret.call_args.kwargs["downloaded_platform"] == platform
 
 
 @pytest.mark.parametrize(
-    ("url_downloaded", "expected"),
+    ("downloaded_platform", "expected"),
     [
-        (True, "The input Instagram URL was sent to SoClip for download"),
-        (False, "Source URLs and links are not fetched."),
+        ("Instagram", "The input Instagram URL was sent to SoClip for download"),
+        ("TikTok", "The input TikTok URL was sent to SoClip for download"),
+        ("Facebook", "The input Facebook URL was sent to SoClip for download"),
+        (None, "Source URLs and links are not fetched."),
     ],
 )
 def test_extract_discloses_source_url_access(
-    url_downloaded, expected, monkeypatch, tmp_path, capsys
+    downloaded_platform, expected, monkeypatch, tmp_path, capsys
 ):
     async def extract(*_args, **_kwargs):
         return SimpleNamespace(
@@ -546,7 +578,7 @@ def test_extract_discloses_source_url_access(
             None,
             "targeted",
             MediaTools(),
-            url_downloaded=url_downloaded,
+            downloaded_platform=downloaded_platform,
         )
         == 0
     )
@@ -582,14 +614,22 @@ def test_extract_rejects_unsupported_url_and_reports_download_failure(
     collector.assert_not_called()
 
 
-def test_unresolved_share_does_not_use_soclip(monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize(
+    "source",
+    [
+        "https://instagram.com/share/ABC/",
+        "https://vt.tiktok.com/Demo123/",
+        "https://www.facebook.com/share/r/Demo123/",
+    ],
+)
+def test_unresolved_share_does_not_use_soclip(source, monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
-        "reels_to_text.cli.resolve_instagram_url",
+        "reels_to_text.cli.resolve_social_video_url",
         Mock(side_effect=MediaStageError("download", "Share link could not be resolved.")),
     )
     download = Mock()
-    monkeypatch.setattr("reels_to_text.cli.download_instagram_video", download)
-    assert main(_extract_input_args("https://instagram.com/share/ABC/", tmp_path)) == 1
+    monkeypatch.setattr("reels_to_text.cli.download_social_video", download)
+    assert main(_extract_input_args(source, tmp_path)) == 1
     assert "Share link could not be resolved." in capsys.readouterr().err
     download.assert_not_called()
 

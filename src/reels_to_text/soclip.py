@@ -1,4 +1,4 @@
-"""Explicit, single-request acquisition of a public Instagram video via SoClip."""
+"""Explicit, single-request acquisition of public social videos via SoClip."""
 
 import json
 import os
@@ -7,11 +7,13 @@ import subprocess
 import tempfile
 from collections.abc import Iterator
 from contextlib import suppress
+from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from reels_to_text.descriptions import MAX_DESCRIPTION_BYTES
@@ -20,24 +22,80 @@ from reels_to_text.media import MediaStageError
 _ENDPOINT = "https://api.soclip.dev/v1/media"
 _USER_AGENT = "reels-to-text"
 _PROJECT_KEY = Path(".tools") / "soclip-api-key.dpapi"
-_SHARE_PREFIX = "https://www.instagram.com/share/"
 _MAX_SHARE_HOPS = 4
 _MAX_RESPONSE_BYTES = 256 * 1024
 _MAX_VIDEO_BYTES = 128 * 1024 * 1024
 _SOCKET_TIMEOUT = 15
 _TOTAL_TIMEOUT = 120
+_INVALID_SOCIAL_URL = "Expected a public Instagram, TikTok, or Facebook HTTPS video URL."
+_UNSAFE_URL_CHARS = re.compile(r"[\s\x00-\x1f\x7f\\]")
+_TOKEN = r"[A-Za-z0-9_-]{1,64}"
+_VIDEO_ID = r"[0-9]{1,32}"
+
+
+@dataclass(frozen=True, slots=True)
+class SocialVideoLink:
+    platform: Literal["Instagram", "TikTok", "Facebook"]
+    url: str
+    is_share: bool = False
+
+
+def parse_social_video_url(value: str) -> SocialVideoLink:
+    if _UNSAFE_URL_CHARS.search(value):
+        raise ValueError(_INVALID_SOCIAL_URL)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        raise ValueError(_INVALID_SOCIAL_URL) from None
+    host = parts.netloc.lower()
+    path = parts.path.removesuffix("/")
+    if parts.scheme != "https":
+        raise ValueError(_INVALID_SOCIAL_URL)
+
+    if host in {"instagram.com", "www.instagram.com"}:
+        if match := re.fullmatch(
+            rf"/(reel|p|share(?:/reel|/p)?)/({_TOKEN})", path, re.IGNORECASE | re.ASCII
+        ):
+            kind, token = match[1].lower(), match[2]
+            return SocialVideoLink(
+                "Instagram", f"https://www.instagram.com/{kind}/{token}/", kind.startswith("share")
+            )
+    elif host in {"tiktok.com", "www.tiktok.com", "m.tiktok.com"}:
+        if re.fullmatch(rf"/@[A-Za-z0-9._]{{1,64}}/video/{_VIDEO_ID}", path):
+            return SocialVideoLink("TikTok", f"https://www.tiktok.com{path}")
+        if re.fullmatch(rf"/t/{_TOKEN}", path):
+            return SocialVideoLink("TikTok", f"https://www.tiktok.com{path}/", is_share=True)
+    elif host in {"vt.tiktok.com", "vm.tiktok.com"} and re.fullmatch(rf"/{_TOKEN}", path):
+        return SocialVideoLink("TikTok", f"https://{host}{path}/", is_share=True)
+    elif host in {"facebook.com", "www.facebook.com", "m.facebook.com"}:
+        if re.fullmatch(
+            rf"/(?:reel|(?:[A-Za-z0-9][A-Za-z0-9._-]{{0,99}}/)?videos)/{_VIDEO_ID}", path
+        ):
+            return SocialVideoLink("Facebook", f"https://www.facebook.com{path}/")
+        if path in {"/watch", "/video.php"}:
+            ids = parse_qs(parts.query, keep_blank_values=True).get("v", [])
+            if len(ids) == 1 and re.fullmatch(_VIDEO_ID, ids[0]):
+                return SocialVideoLink("Facebook", f"https://www.facebook.com/watch/?v={ids[0]}")
+        if re.fullmatch(rf"/share/r/{_TOKEN}", path):
+            # Keep the app's redirect flag, not unrelated tracking parameters.
+            flags = parse_qs(parts.query).get("fb_share_wa_redirect")
+            query = "?fb_share_wa_redirect=true" if flags == ["true"] else ""
+            return SocialVideoLink(
+                "Facebook", f"https://www.facebook.com{path}/{query}", is_share=True
+            )
+    elif host == "fb.watch" and re.fullmatch(rf"/{_TOKEN}", path):
+        return SocialVideoLink("Facebook", f"https://fb.watch{path}/", is_share=True)
+    raise ValueError(_INVALID_SOCIAL_URL)
 
 
 def normalize_instagram_url(value: str) -> str:
-    match = re.fullmatch(
-        r"https://(?:www\.)?instagram\.com/(reel|p|share(?:/reel|/p)?)/"
-        r"([A-Za-z0-9_-]{1,64})/?(?:[?#][^\s]*)?",
-        value,
-        flags=re.IGNORECASE | re.ASCII,
-    )
-    if match is None:
-        raise ValueError("Expected an Instagram HTTPS /reel/, /p/, or /share/ URL or local path.")
-    return f"https://www.instagram.com/{match[1].lower()}/{match[2]}/"
+    try:
+        link = parse_social_video_url(value)
+        if link.platform == "Instagram":
+            return link.url
+    except ValueError:
+        pass
+    raise ValueError("Expected an Instagram HTTPS /reel/, /p/, or /share/ URL or local path.")
 
 
 class _NoRedirects(HTTPRedirectHandler):
@@ -45,38 +103,54 @@ class _NoRedirects(HTTPRedirectHandler):
         return None
 
 
-def resolve_instagram_url(url: str) -> str:
-    if not url.startswith(_SHARE_PREFIX):
-        return url
+def resolve_social_video_url(url: str) -> str:
+    link = parse_social_video_url(url)
+    if not link.is_share:
+        return link.url
 
     opener = build_opener(_NoRedirects())
     visited = set()
+    platform = link.platform
     for _ in range(_MAX_SHARE_HOPS):
-        if url in visited:
+        if link.url in visited:
             break
-        visited.add(url)
+        visited.add(link.url)
         try:
-            with opener.open(url, timeout=_SOCKET_TIMEOUT):
+            with opener.open(link.url, timeout=_SOCKET_TIMEOUT):
                 break
         except HTTPError as error:
             with error:
                 location = error.headers.get("Location")
                 if not location or error.code not in (301, 302, 303, 307, 308):
                     break
-        except (OSError, HTTPException):
+        except (OSError, HTTPException, ValueError):
             break
         try:
-            url = normalize_instagram_url(urljoin(url, location))
+            if _UNSAFE_URL_CHARS.search(location):
+                break
+            target = urlsplit(location)
+            if (target.scheme or location.startswith("//")) and not target.netloc:
+                break
+            link = parse_social_video_url(urljoin(link.url, location))
         except ValueError:
             break
-        if not url.startswith(_SHARE_PREFIX):
-            return url
+        if link.platform != platform:
+            break
+        if not link.is_share:
+            return link.url
 
+    video, direct = (
+        ("reel or post", "/reel/ or /p/") if platform == "Instagram" else ("video", "video")
+    )
     raise MediaStageError(
         "download",
-        "Instagram did not redirect the share link to a public reel or post. "
-        "Open it in a browser and use the direct /reel/ or /p/ URL.",
+        f"{platform} did not redirect the share link to a public {video}. "
+        f"Open it in a browser and use the direct {direct} URL.",
     )
+
+
+def resolve_instagram_url(url: str) -> str:
+    return resolve_social_video_url(normalize_instagram_url(url))
 
 
 def _is_https(url: str) -> bool:
@@ -178,7 +252,7 @@ def _soclip_api_key() -> str:
     return key
 
 
-def download_instagram_video(
+def download_social_video(
     source_url: str, output: Path, *, use_provider_description: bool
 ) -> tuple[Path, Path | None]:
     key = _soclip_api_key()
@@ -232,3 +306,6 @@ def download_instagram_video(
                     (directory / name).unlink()
             with suppress(OSError):
                 directory.rmdir()
+
+
+download_instagram_video = download_social_video

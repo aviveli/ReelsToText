@@ -23,9 +23,9 @@ from reels_to_text.media import MediaStageError, MediaTools, probe_video
 from reels_to_text.models import DescriptionOrigin, FrameEvidence, PostDescriptionEvidence
 from reels_to_text.profiles import ExtractionProfile, load_profile
 from reels_to_text.soclip import (
-    download_instagram_video,
-    normalize_instagram_url,
-    resolve_instagram_url,
+    download_social_video,
+    parse_social_video_url,
+    resolve_social_video_url,
 )
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
@@ -105,7 +105,7 @@ def _extract_run(
     evidence_scope: EvidenceScope,
     tools: MediaTools,
     *,
-    url_downloaded: bool = False,
+    downloaded_platform: str | None = None,
 ) -> int:
     visual_disclosure = {
         "targeted": (
@@ -118,9 +118,9 @@ def _extract_run(
         ),
     }[evidence_scope]
     source_disclosure = (
-        "The input Instagram URL was sent to SoClip for download; other source URLs and links "
-        "are not fetched."
-        if url_downloaded
+        f"The input {downloaded_platform} URL was sent to SoClip for download; "
+        "other source URLs and links are not fetched."
+        if downloaded_platform is not None
         else "Source URLs and links are not fetched."
     )
     print(
@@ -351,10 +351,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     extract = commands.add_parser(
         "extract",
-        help="Process a local video or public Instagram video URL for a saved Hebrew reply.",
+        help="Process a local video or supported public video URL for a saved Hebrew reply.",
         description=(
-            "Process a local video directly, or download a video from a public Instagram "
-            "reel or post via SoClip before extraction."
+            "Process a local video directly, or download a public Instagram, TikTok, or "
+            "Facebook video via SoClip before extraction."
         ),
     )
     agent = commands.add_parser(
@@ -419,8 +419,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             command.add_argument(
                 "video",
                 metavar="PATH_OR_URL",
-                help="Local video path (no download) or public HTTPS Instagram /reel/, /p/, "
-                "or /share/ URL (uses the saved Windows key or SOCLIP_API_KEY).",
+                help="Local video path (no download) or public HTTPS Instagram, TikTok, or "
+                "Facebook video URL (uses the saved Windows key or SOCLIP_API_KEY).",
             )
         else:
             command.add_argument("video", type=Path)
@@ -497,16 +497,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     description.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     args = parser.parse_args(argv)
-    instagram_url = None
+    social_link = None
     if args.command == "extract":
         if "://" in args.video:
             try:
-                instagram_url = normalize_instagram_url(args.video)
+                social_link = parse_social_video_url(args.video)
             except ValueError as error:
                 parser.error(str(error))
             if args.source_url is not None:
                 parser.error("URL input supplies its own provenance; omit --source-url.")
-            args.source_url = instagram_url
+            args.source_url = social_link.url
         else:
             args.video = Path(args.video)
     if args.command == "extract" and args.evidence_scope is None:
@@ -660,15 +660,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 parser.error(f"Invalid transcription settings: {error}")
         description_origin: DescriptionOrigin = "user_supplied"
         try:
-            if instagram_url is not None:
-                args.source_url = resolve_instagram_url(instagram_url)
+            if social_link is not None:
+                args.source_url = resolve_social_video_url(social_link.url)
                 print(
-                    "Remote download: sending the public Instagram URL to SoClip. "
+                    f"Remote download: sending the public {social_link.platform} URL to SoClip. "
                     "One resolution uses 2 credits; no automatic retries.",
                     file=sys.stderr,
                     flush=True,
                 )
-                args.video, downloaded_description = download_instagram_video(
+                args.video, downloaded_description = download_social_video(
                     args.source_url,
                     args.output,
                     use_provider_description=args.description_file is None,
@@ -722,7 +722,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         profile,
                         args.evidence_scope,
                         tools,
-                        url_downloaded=instagram_url is not None,
+                        downloaded_platform=social_link.platform if social_link else None,
                     )
                 print(f"Evidence bundle saved at {run}.")
                 print(

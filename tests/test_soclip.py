@@ -13,6 +13,69 @@ REEL = "https://www.instagram.com/reel/ABC/"
 POST = "https://www.instagram.com/p/ABC/"
 SHARE = "https://www.instagram.com/share/ShareToken/"
 CDN = "https://cdn.example.com/video?signature=private"
+TIKTOK = "https://www.tiktok.com/@demo.name/video/1234567890123456789"
+FACEBOOK = "https://www.facebook.com/reel/1234567890/"
+TIKTOK_SHARE = "https://vt.tiktok.com/Demo123/"
+FACEBOOK_SHARE = "https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true"
+
+
+@pytest.mark.parametrize(
+    ("value", "platform", "canonical", "is_share"),
+    [
+        ("HTTPS://INSTAGRAM.COM/ReEl/ABC?igsh=track", "Instagram", REEL, False),
+        ("https://instagram.com/p/ABC/#chapter", "Instagram", POST, False),
+        ("https://instagram.com/share/ShareToken", "Instagram", SHARE, True),
+        (TIKTOK + "/?utm_source=app", "TikTok", TIKTOK, False),
+        ("https://vt.tiktok.com/Demo123/?_r=1", "TikTok", "https://vt.tiktok.com/Demo123/", True),
+        ("https://vm.tiktok.com/Demo123", "TikTok", "https://vm.tiktok.com/Demo123/", True),
+        ("https://www.tiktok.com/t/Demo123", "TikTok", "https://www.tiktok.com/t/Demo123/", True),
+        ("https://m.facebook.com/reel/1234567890/?mibextid=track", "Facebook", FACEBOOK, False),
+        (
+            "https://facebook.com/watch/?tracking=app&v=1234567890#chapter",
+            "Facebook",
+            "https://www.facebook.com/watch/?v=1234567890",
+            False,
+        ),
+        (
+            "https://www.facebook.com/DemoPage/videos/1234567890?ref=app",
+            "Facebook",
+            "https://www.facebook.com/DemoPage/videos/1234567890/",
+            False,
+        ),
+        (
+            "https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true&mibextid=track",
+            "Facebook",
+            "https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true",
+            True,
+        ),
+        ("https://fb.watch/Demo123", "Facebook", "https://fb.watch/Demo123/", True),
+    ],
+)
+def test_parse_social_video_url_canonicalizes_supported_links(value, platform, canonical, is_share):
+    link = soclip.parse_social_video_url(value)
+
+    assert (link.platform, link.url, link.is_share) == (platform, canonical, is_share)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://vt.tiktok.com/Demo123/",
+        "https://name:password@www.facebook.com/reel/123/",
+        "https://www.facebook.com:8443/reel/123/",
+        "https://www.facebook.com.example.com/reel/123/",
+        "https://[malformed",
+        "https://v\tt.tiktok.com/Demo123/",
+        "https://www.tiktok.com/@demo/photo/123/",
+        "https://www.facebook.com/share/r/",
+        "https://www.facebook.com/../videos/123/",
+        "https://www.facebook.com/watch/?v=",
+        "https://www.facebook.com/watch/?v=123&v=456",
+    ],
+)
+def test_parse_social_video_url_rejects_unsupported_or_malformed_inputs(value):
+    with pytest.raises(ValueError, match="public Instagram, TikTok, or Facebook HTTPS video URL"):
+        soclip.parse_social_video_url(value)
 
 
 @pytest.mark.parametrize(("kind", "target"), [("reel", REEL), ("p", POST)])
@@ -43,7 +106,82 @@ def test_share_stops_before_following_a_loop_or_unsupported_target(monkeypatch, 
     opener.open.assert_called_once()
 
 
-@pytest.mark.parametrize(("url", "use_env"), [(REEL, True), (POST, False)])
+@pytest.mark.parametrize(
+    ("share", "intermediate", "location", "direct"),
+    [
+        (
+            TIKTOK_SHARE,
+            "https://www.tiktok.com/t/Demo456/",
+            TIKTOK + "?utm_source=app",
+            TIKTOK,
+        ),
+        (
+            "https://fb.watch/Demo456/",
+            FACEBOOK_SHARE,
+            "/reel/1234567890/?mibextid=track",
+            FACEBOOK,
+        ),
+    ],
+)
+def test_social_share_resolves_only_supported_hops(
+    monkeypatch, share, intermediate, location, direct
+):
+    opener = Mock()
+    opener.open.side_effect = [
+        HTTPError(share, 302, "", {"Location": intermediate}, None),
+        HTTPError(intermediate, 307, "", {"Location": location}, None),
+    ]
+    monkeypatch.setattr(soclip, "build_opener", Mock(return_value=opener))
+
+    assert soclip.resolve_social_video_url(share) == direct
+    assert [call.args[0] for call in opener.open.call_args_list] == [share, intermediate]
+
+
+@pytest.mark.parametrize(
+    ("share", "location", "platform"),
+    [
+        (TIKTOK_SHARE, TIKTOK_SHARE + "?utm_source=again", "TikTok"),
+        (TIKTOK_SHARE, FACEBOOK_SHARE, "TikTok"),
+        (TIKTOK_SHARE, "http://www.tiktok.com/t/Demo456/", "TikTok"),
+        (TIKTOK_SHARE, "https:/Demo456/", "TikTok"),
+        (FACEBOOK_SHARE, "https://www.facebook.com.example.com/reel/123/", "Facebook"),
+        (FACEBOOK_SHARE, "https://www.face\tbook.com/reel/123/", "Facebook"),
+        (FACEBOOK_SHARE, "/login/?next=track", "Facebook"),
+        (FACEBOOK_SHARE, TIKTOK, "Facebook"),
+    ],
+)
+def test_social_share_rejects_unsupported_redirects(monkeypatch, share, location, platform):
+    opener = Mock()
+    opener.open.side_effect = HTTPError(share, 302, "", {"Location": location}, None)
+    monkeypatch.setattr(soclip, "build_opener", Mock(return_value=opener))
+
+    with pytest.raises(MediaStageError, match=f"{platform} did not redirect"):
+        soclip.resolve_social_video_url(share)
+    opener.open.assert_called_once()
+
+
+@pytest.mark.parametrize("resolves", [True, False])
+def test_social_share_allows_at_most_four_redirects(monkeypatch, resolves):
+    links = [f"https://vt.tiktok.com/Demo{index}/" for index in range(5)]
+    targets = links[1:4] + [TIKTOK if resolves else links[4]]
+    opener = Mock()
+    opener.open.side_effect = [
+        HTTPError(url, 302, "", {"Location": target}, None)
+        for url, target in zip(links[:4], targets, strict=True)
+    ]
+    monkeypatch.setattr(soclip, "build_opener", Mock(return_value=opener))
+
+    if resolves:
+        assert soclip.resolve_social_video_url(links[0]) == TIKTOK
+    else:
+        with pytest.raises(MediaStageError, match="use the direct video URL"):
+            soclip.resolve_social_video_url(links[0])
+    assert [call.args[0] for call in opener.open.call_args_list] == links[:4]
+
+
+@pytest.mark.parametrize(
+    ("url", "use_env"), [(REEL, True), (POST, False), (TIKTOK, True), (FACEBOOK, True)]
+)
 def test_acquisition_uses_one_authenticated_resolution_and_credential_free_download(
     monkeypatch, tmp_path, url, use_env
 ):
@@ -74,9 +212,7 @@ def test_acquisition_uses_one_authenticated_resolution_and_credential_free_downl
             yield b"video"
 
     monkeypatch.setattr(soclip, "_chunks", chunks)
-    video, description = soclip.download_instagram_video(
-        url, tmp_path, use_provider_description=True
-    )
+    video, description = soclip.download_social_video(url, tmp_path, use_provider_description=True)
     resolution, download = requests
     assert resolution.get_header("User-agent") == "reels-to-text"
     if use_env:

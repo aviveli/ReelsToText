@@ -560,12 +560,23 @@ supplied or retained post descriptions to Copilot and consumes provider usage.
 Depending on the scope, it can also send contact sheets of selected frames.
 Interpretation does not download media, follow evidence links, or fetch source URLs.
 
-`extract` accepts either a local video path or a public HTTPS Instagram URL
-with `/reel/`, `/p/`, or `/share/` as its first argument. The CLI resolves a
-share link on Instagram without signing in and sends only the direct reel or
-post URL to SoClip. If Instagram does not redirect to a supported URL, open
-the link in a browser and copy the direct URL. A local path skips SoClip, even
-if `--source-url` supplies provenance. For URL input, omit `--source-url`.
+`extract` accepts a local video path or a supported public HTTPS video URL:
+
+| Platform | Direct video examples | Share link examples |
+| --- | --- | --- |
+| Instagram | `https://www.instagram.com/reel/ABC123/`, `https://www.instagram.com/p/ABC123/` | `https://www.instagram.com/share/reel/Demo123/` |
+| TikTok | `https://www.tiktok.com/@demo/video/1234567890123456789` | `https://vt.tiktok.com/Demo123/`, `https://vm.tiktok.com/Demo123/`, `https://www.tiktok.com/t/Demo123/` |
+| Facebook | `https://www.facebook.com/reel/1234567890/`, `https://www.facebook.com/watch/?v=1234567890`, `https://www.facebook.com/DemoPage/videos/1234567890/` | `https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true`, `https://fb.watch/Demo123/` |
+
+These URLs illustrate the formats and do not point to sample videos. The CLI
+follows up to four redirects within the same platform and sends only the
+canonical direct URL to SoClip. It does not sign in or use browser cookies.
+Private posts, closed-group posts, and videos that require login are not
+supported. If a public share link does not resolve, open it in your browser and
+copy the direct video URL, or use a local video.
+
+A local path skips SoClip, even if `--source-url` supplies provenance. For URL
+input, omit `--source-url`.
 On Windows, `extract` automatically uses the project-local protected key at
 `.tools\soclip-api-key.dpapi`. `SOCLIP_API_KEY` overrides that file and can be
 used on other platforms. To save or replace the key, run once from the checkout
@@ -581,12 +592,12 @@ Read-Host 'SoClip API key' -AsSecureString |
 Then run without setting a key in each terminal:
 
 ```powershell
-$url = Read-Host 'Paste a public Instagram reel, post, or share URL'
+$url = Read-Host 'Paste a public Instagram, TikTok, or Facebook video URL'
 .\.venv\Scripts\reels-to-text.exe extract $url
 ```
 
-The URL route sends the canonical public Instagram URL to SoClip. It uses one
-resolution (2 credits) per invocation with no automatic retries. It saves the
+After a URL resolves to a direct video link, the CLI makes one SoClip request
+(2 credits) with no automatic retries. It saves the
 first downloadable MP4 under `OUTPUT\downloads\reel-*\video.mp4`. Photo-only
 posts fail without starting interpretation. Extraction uses the returned post text
 when available, unless you pass `--description-file`. The provider text may be

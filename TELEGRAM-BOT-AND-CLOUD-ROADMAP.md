@@ -14,7 +14,7 @@ Yes. SoClip's `POST /v1/media` endpoint accepts TikTok, Instagram, X (Twitter) a
 Two limits apply:
 
 - **Public posts only.** Private posts, posts in closed groups and posts that need a login do not work.
-- **Instagram-only code.** `src\reels_to_text\soclip.py` handles only Instagram URLs now (`normalize_instagram_url`, `resolve_instagram_url`, `download_instagram_video`). The URL normalization and validation must change. The SoClip request itself stays the same.
+- **Supported by `extract`.** The CLI accepts direct and supported share links from Instagram, TikTok, and Facebook. It does not accept X links.
 
 ## Roadmap
 
