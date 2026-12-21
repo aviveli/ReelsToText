@@ -60,15 +60,27 @@ visual gaps. It does not sample the full timeline:
 ```
 
 The first request sends selected speech/subtitles and any supplied post description
-to Copilot for a Hebrew draft and up to four specific, actionable visual questions.
+to Copilot for a Hebrew draft and up to eight specific, actionable visual questions.
 Python rejects candidates without a matching timed speech/subtitle cue or whose
-detail label is already present in the draft. It captures one batch only: at most
-four cue windows, five seconds per window with no more than one second of lead or
-lag, eight actual decoded frames, and a 90-second capture deadline. At most one
-additional interpretation request receives those selected images. There are no
+detail label is already present in the draft. An unnamed recommendation with its
+own timed citation can trigger a name lookup even if Copilot proposes no question.
+Name lookups take priority within the same budget. A readable label from a frame
+sampled for that entry can supply its name. The run captures one batch only: at most
+eight cue windows, including up to four non-name questions, five seconds per window,
+up to 40 decoded frames, and a 90-second capture deadline. Name lookups can sample
+up to two seconds before and three seconds after the cited time to catch briefly displayed
+labels. At most one additional interpretation request receives those images. There are no
 targeted transport retries or full-video fallback. A failed or limited visual pass
 retains the validated text draft and reports the outcome. Frame lookup never starts
 from an untimed description alone.
+
+On Windows, targeted name lookup runs the built-in OCR engine locally over the
+sampled frames. If it reads text for a recommendation, only the frame with the
+strongest OCR text is sent for that name; if it reads no text, the full sampled
+window is sent. OCR text is an unverified hint, never a recommendation name or
+evidence citation. Other platforms and OCR failures keep the full sampled window.
+The attempt records OCR output, fallback decisions, captured frames, and submitted
+frames separately.
 
 Use explicit text-only scope to disable visual lookup, or full multimodal scope to
 send all selected Zakira scenes in a single interpretation:
@@ -111,7 +123,7 @@ current Zakira scene interface has no verified single-cue capture route with
 trusted actual timestamps. The host resolves timed cues against decoded frame
 timestamps, captures only within cue windows (one-second lead/lag; five-second
 maximum window), and retains each requested time beside the actual decoded
-time. It allows at most four cues and eight frames per batch. Variable-rate and
+time. It allows at most eight cues and 40 frames per batch. Variable-rate and
 nonzero-start timelines use the first decoded video frame as time zero. This
 capture route is used only after the targeted model response passes Python
 validation. Lookup scope/outcome and captured frames are retained in the manifest;
@@ -629,7 +641,7 @@ default 180-second interpretation deadline. Extraction accepts videos up to
 
 | Extraction scope | Evidence and limits |
 | --- | --- |
-| `targeted` (default) | Sends text first. For up to four gaps with timed cues, it can sample the cited time and a later point in the same cue. Each window is at most five seconds. One batch can take up to 90 seconds and supply up to eight frames in one additional request. Without an eligible cue, it sends no images. |
+| `targeted` (default) | Sends text first. For up to eight gaps with timed cues, it samples windows of at most five seconds. Name lookups can sample before and after the cited time; other details use up to two frames each. One batch can take up to 90 seconds and supply up to 40 frames in one additional request. Without an eligible cue, it sends no images. |
 | `text-only` | Sends text only. It collects no frames and cannot recover visual-only details. |
 | `multimodal` | Uses Zakira for scene frames and first/last decoded frames, up to 40 total. It sends their contact sheets with the text. Sampling can miss brief details, and resized images can obscure small text. |
 

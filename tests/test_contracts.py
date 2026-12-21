@@ -216,6 +216,113 @@ def test_targeted_gap_validation_requires_specific_question_and_timed_text_cue(b
     assert already_answered.rejected_candidate_count == 1
 
 
+def test_missing_names_use_each_draft_timestamp_within_the_existing_budget(
+    bundle_payload, result_payload
+):
+    bundle_payload["schema_version"] = 2
+    bundle_payload["evidence"][0]["text"] = "A floating cafe, a forest cafe, and other cafes."
+    bundle_payload["evidence"].append(
+        {
+            "id": "description-1",
+            "kind": "post_description",
+            "text": "Another cafe",
+            "origin": "user_supplied",
+            "source": {"path": r"C:\videos\my reel.description", "sha256": "b" * 64},
+        }
+    )
+    bundle = EvidenceBundle.model_validate(bundle_payload)
+    named = result_payload["recommendations"][0]
+    unnamed = {**named, "name": None, "uncertainty_notes": ["No name in the text."]}
+    recommendations = [
+        named,
+        {**unnamed, "evidence_refs": [{"evidence_id": "description-1"}]},
+        *[
+            {
+                **unnamed,
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": second}],
+            }
+            for second in (0.5, 1.0, 1.25, 1.75, 2.0, 2.25, 2.75, 3.0, 3.5)
+        ],
+    ]
+    response = {
+        "draft": {"schema_version": 2, "recommendations": recommendations},
+        "gap_candidates": [],
+    }
+    planned = validate_targeted_response(json.dumps(response), bundle).gap_candidates
+    assert [candidate.recommendation_index for candidate in planned] == list(range(3, 11))
+    assert [candidate.cue_refs[0].timestamp_seconds for candidate in planned] == [
+        0.5,
+        1.0,
+        1.25,
+        1.75,
+        2.0,
+        2.25,
+        2.75,
+        3.0,
+    ]
+    assert all(candidate.gap_kind == "name" for candidate in planned)
+
+    response["gap_candidates"] = [
+        {
+            "candidate_id": "forest-name",
+            "gap_kind": "name",
+            "subject_hint": "forest cafe",
+            "recommendation_index": 4,
+            "missing_detail_label_he": "\u05e9\u05dd",
+            "question": "What name is shown for the forest cafe?",
+            "cue_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.5}],
+        }
+    ]
+    planned = validate_targeted_response(json.dumps(response), bundle).gap_candidates
+    assert [candidate.recommendation_index for candidate in planned] == [4, 3, *range(5, 11)]
+    assert planned[0].cue_refs[0].timestamp_seconds == 1.5
+
+
+def test_wrong_cue_name_does_not_discard_other_supported_names(bundle_payload, result_payload):
+    bundle_payload["schema_version"] = 2
+    bundle = EvidenceBundle.model_validate(bundle_payload)
+    unnamed = {
+        **result_payload["recommendations"][0],
+        "name": None,
+        "uncertainty_notes": ["No name in the text."],
+    }
+    validated = validate_targeted_response(
+        json.dumps(
+            {
+                "draft": {"schema_version": 2, "recommendations": [unnamed, unnamed]},
+                "gap_candidates": [],
+            }
+        ),
+        bundle,
+    )
+    frame = bundle.evidence[-1]
+    result, matched, rejected = validate_targeted_resolutions(
+        json.dumps(
+            {
+                "resolutions": [
+                    {
+                        "candidate_id": candidate.candidate_id,
+                        "answer_he": "Harbor Cafe",
+                        "evidence_refs": [{"evidence_id": frame.id, "timestamp_seconds": 5.0}],
+                    }
+                    for candidate in validated.gap_candidates
+                ]
+            }
+        ),
+        validated.draft,
+        validated.gap_candidates,
+        bundle,
+        [frame],
+        frame_ids_by_candidate={"unnamed-2": [frame.id]},
+    )
+    assert matched
+    assert rejected == ["unnamed-1"]
+    assert [recommendation.name for recommendation in result.recommendations] == [
+        None,
+        "Harbor Cafe",
+    ]
+
+
 def test_targeted_visual_resolution_merges_only_frame_supported_answers(bundle_payload):
     bundle_payload["schema_version"] = 2
     bundle_payload["evidence"].append(
@@ -250,7 +357,7 @@ def test_targeted_visual_resolution_merges_only_frame_supported_answers(bundle_p
         question="Which exit sign names this direction?",
         cue_refs=[{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
     )
-    result, matched = validate_targeted_resolutions(
+    result, matched, rejected = validate_targeted_resolutions(
         json.dumps(
             {
                 "resolutions": [
@@ -273,9 +380,10 @@ def test_targeted_visual_resolution_merges_only_frame_supported_answers(bundle_p
         [bundle.evidence[-1]],
     )
     assert matched
+    assert not rejected
     assert result.recommendations[0].details[-1].value == "Exit A"
     assert draft.recommendations[0].details == []
-    unresolved, matched = validate_targeted_resolutions(
+    unresolved, matched, rejected = validate_targeted_resolutions(
         json.dumps(
             {"resolutions": [{"candidate_id": "gap-001", "answer_he": None, "evidence_refs": []}]}
         ),
@@ -285,6 +393,7 @@ def test_targeted_visual_resolution_merges_only_frame_supported_answers(bundle_p
         [bundle.evidence[-1]],
     )
     assert not matched
+    assert not rejected
     assert unresolved == draft
     with pytest.raises(ResultValidationError, match="selected visual pass"):
         validate_targeted_resolutions(

@@ -87,6 +87,24 @@ def test_no_visual_evidence_requires_no_images(tmp_path):
     )
 
 
+def test_name_lookup_keeps_portrait_frames_larger_within_the_same_attachment_budget(tmp_path):
+    frames = []
+    for index in range(3):
+        path = f"frame-{index}.png"
+        Image.new("RGB", (720, 1280), "green").save(tmp_path / path)
+        frames.append(FrameEvidence(id=path, kind="frame", timestamp_seconds=index, path=path))
+    limits = ImageLimits(max_images=1, max_bytes_per_image=3_145_728)
+    (default,) = build_contact_sheets(frames, tmp_path, limits)
+    (portrait,) = build_contact_sheets(frames, tmp_path, limits, prioritize_text=True)
+    assert portrait.frame_refs == default.frame_refs
+    with (
+        Image.open(io.BytesIO(portrait.content)) as enlarged,
+        Image.open(io.BytesIO(default.content)) as standard,
+    ):
+        assert enlarged.width < standard.width
+        assert enlarged.height > standard.height
+
+
 def test_each_tile_label_identifies_its_original_frame_and_time(selected_frames, monkeypatch):
     from PIL import ImageDraw
 

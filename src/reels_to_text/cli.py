@@ -20,7 +20,12 @@ from reels_to_text.extraction import extract_bundle, reinterpret_bundle, resolve
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.interpretation import EvidenceScope, InterpretationError
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
-from reels_to_text.models import DescriptionOrigin, FrameEvidence, PostDescriptionEvidence
+from reels_to_text.models import (
+    TARGETED_FRAME_LIMIT,
+    DescriptionOrigin,
+    FrameEvidence,
+    PostDescriptionEvidence,
+)
 from reels_to_text.profiles import ExtractionProfile, load_profile
 from reels_to_text.soclip import (
     download_social_video,
@@ -109,8 +114,8 @@ def _extract_run(
 ) -> int:
     visual_disclosure = {
         "targeted": (
-            "Targeted scope can send contact sheets of up to eight selected frames in "
-            "one additional request."
+            f"Targeted scope can send contact sheets of up to {TARGETED_FRAME_LIMIT} selected "
+            "frames in one additional request."
         ),
         "text-only": "Text-only scope sends no images.",
         "multimodal": (

@@ -14,7 +14,15 @@ from reels_to_text.media import (
     ProbedVideo,
     decoded_video_timestamps,
 )
-from reels_to_text.models import Contract, FrameEvidence, Text
+from reels_to_text.models import (
+    TARGETED_CUE_LIMIT,
+    TARGETED_FRAME_LIMIT,
+    TARGETED_SAMPLES_PER_NAME,
+    Contract,
+    FrameEvidence,
+    Text,
+    Timestamp,
+)
 
 
 class FrameSamplingSettings(Contract):
@@ -27,8 +35,8 @@ class TargetedFrameSettings(Contract):
     lead_seconds: float = Field(default=1.0, ge=0, le=1, allow_inf_nan=False)
     lag_seconds: float = Field(default=1.0, ge=0, le=1, allow_inf_nan=False)
     max_window_seconds: float = Field(default=5.0, gt=0, le=5, allow_inf_nan=False)
-    max_cues: int = Field(default=4, ge=1, le=4)
-    max_frames: int = Field(default=8, ge=1, le=8)
+    max_cues: int = Field(default=TARGETED_CUE_LIMIT, ge=1, le=TARGETED_CUE_LIMIT)
+    max_frames: int = Field(default=TARGETED_FRAME_LIMIT, ge=1, le=TARGETED_FRAME_LIMIT)
     max_edge: int = Field(default=1280, ge=2, le=1280)
     deadline_seconds: float = Field(default=90.0, gt=0, le=120, allow_inf_nan=False)
 
@@ -38,11 +46,17 @@ class TargetedFrameCue(Contract):
     candidate_id: Text | None = None
     start_seconds: float = Field(ge=0, allow_inf_nan=False)
     end_seconds: float = Field(ge=0, allow_inf_nan=False)
+    interior_samples: list[Timestamp] = Field(
+        default_factory=list, max_length=TARGETED_SAMPLES_PER_NAME - 2
+    )
+    limit_padding: bool = False
 
     @model_validator(mode="after")
     def check_interval(self) -> Self:
         if self.end_seconds < self.start_seconds:
             raise ValueError("Targeted frame cue ends before it starts.")
+        if any(not self.start_seconds < time < self.end_seconds for time in self.interior_samples):
+            raise ValueError("Interior samples must be strictly inside their targeted cue.")
         return self
 
 
@@ -67,8 +81,8 @@ class TargetedFrameMapping(Contract):
 
 
 class TargetedFrameCollection(Contract):
-    evidence: list[FrameEvidence] = Field(max_length=8)
-    mappings: list[TargetedFrameMapping] = Field(max_length=16)
+    evidence: list[FrameEvidence] = Field(max_length=TARGETED_FRAME_LIMIT)
+    mappings: list[TargetedFrameMapping] = Field(max_length=TARGETED_FRAME_LIMIT)
 
     @model_validator(mode="after")
     def check_mapping(self) -> Self:
@@ -233,8 +247,14 @@ def capture_targeted_frames(
 
     windows = []
     for cue in cues:
-        start = max(0.0, cue.start_seconds - settings.lead_seconds)
-        end = min(video.duration_seconds, cue.end_seconds + settings.lag_seconds)
+        lead, lag = settings.lead_seconds, settings.lag_seconds
+        if cue.limit_padding and lead + lag > 0:
+            slack = max(0.0, settings.max_window_seconds - (cue.end_seconds - cue.start_seconds))
+            scale = min(1.0, slack / (lead + lag))
+            lead *= scale
+            lag *= scale
+        start = max(0.0, cue.start_seconds - lead)
+        end = min(video.duration_seconds, cue.end_seconds + lag)
         span = end - start
         if span > settings.max_window_seconds and not math.isclose(
             span, settings.max_window_seconds
@@ -259,7 +279,7 @@ def capture_targeted_frames(
     requests: list[tuple[str, str | None, float, float, float]] = []
     selected: dict[int, None] = {}
     for cue, start, end in windows:
-        targets = {cue.start_seconds, cue.end_seconds}
+        targets = {cue.start_seconds, cue.end_seconds, *cue.interior_samples}
         for target in sorted(targets):
             index = _nearest_index(timestamps, target, start, end)
             if index is None:

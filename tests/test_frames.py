@@ -136,6 +136,30 @@ def test_targeted_capture_maps_frames_to_distinct_gap_candidates(fake_sampling):
     assert runner.call_count == 2
 
 
+def test_targeted_name_capture_retains_early_and_interior_frames(fake_sampling):
+    video, output, _ = fake_sampling(timeline(*range(10)))
+    result = capture_targeted_frames(
+        video,
+        output,
+        [
+            TargetedFrameCue(
+                evidence_id="speech-001",
+                candidate_id="name-gap",
+                start_seconds=2,
+                interior_samples=[3, 4, 5],
+                end_seconds=6,
+                limit_padding=True,
+            )
+        ],
+    )
+    assert [frame.timestamp_seconds for frame in result.evidence] == [2, 3, 4, 5, 6]
+    assert [mapping.requested_timestamp_seconds for mapping in result.mappings] == [2, 3, 4, 5, 6]
+    assert {mapping.candidate_id for mapping in result.mappings} == {"name-gap"}
+    assert {(item.window_start_seconds, item.window_end_seconds) for item in result.mappings} == {
+        (1.5, 6.5)
+    }
+
+
 def test_no_targeted_cues_collects_no_frames_or_timeline(fake_sampling):
     video, output, runner = fake_sampling(timeline(0, 5))
     result = capture_targeted_frames(video, output, [])
@@ -180,7 +204,7 @@ def test_targeted_capture_enforces_cue_and_frame_caps(fake_sampling):
         TargetedFrameCue(
             evidence_id=f"speech-{index}", start_seconds=float(index), end_seconds=float(index)
         )
-        for index in range(5)
+        for index in range(9)
     ]
     with pytest.raises(MediaStageError, match="cue count"):
         capture_targeted_frames(video, output, too_many_cues)
@@ -202,8 +226,8 @@ def test_targeted_capture_enforces_cue_and_frame_caps(fake_sampling):
         {"lead_seconds": 2},
         {"lag_seconds": 2},
         {"max_window_seconds": 6},
-        {"max_cues": 5},
-        {"max_frames": 9},
+        {"max_cues": 9},
+        {"max_frames": 41},
         {"max_edge": 1281},
         {"deadline_seconds": 121},
     ],

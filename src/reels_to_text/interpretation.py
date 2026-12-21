@@ -7,6 +7,8 @@ from typing import Literal, Protocol, Self
 from pydantic import Field, ValidationError, model_validator
 
 from reels_to_text.models import (
+    TARGETED_CUE_LIMIT,
+    TARGETED_DETAIL_LIMIT,
     BilingualName,
     Citation,
     Contract,
@@ -25,6 +27,10 @@ from reels_to_text.models import (
 )
 
 TEXT_ONLY_SCOPES = frozenset({"text-only", "text-supported"})
+TARGETED_MISSING_NAME_NOTE = (
+    "\u05e9\u05dd \u05d4\u05de\u05e7\u05d5\u05dd \u05dc\u05d0 \u05d6\u05d5\u05d4\u05d4 "
+    "\u05d1\u05d8\u05e7\u05e1\u05d8 \u05e9\u05e0\u05d1\u05d3\u05e7."
+)
 
 
 def interpretation_instructions(*, evidence_matching: bool = False) -> str:
@@ -137,6 +143,8 @@ def interpretation_instructions(*, evidence_matching: bool = False) -> str:
         "Include a concise Hebrew per-reel summary with supporting evidence_refs and separate "
         "evidence-cited cautions. In the initial targeted request, return one JSON object with "
         "`draft` and `gap_candidates`; the draft must use text/description evidence only. "
+        "A missing recommendation name is an actionable visual gap: the name may appear "
+        "only in a title card, overlay, or sign. Use gap_kind='name' for it. "
         "Propose only a specific, actionable visual question that can change what the reader "
         "does, with a subject hint present in a cited timed speech/subtitle cue. Do not propose "
         "generic searches or questions already answered by the text. Return an empty candidate "
@@ -170,11 +178,14 @@ class TargetedVisualGap(Contract):
     recommendation_index: int = Field(ge=1)
     missing_detail_label_he: Text
     cue_refs: list[Citation] = Field(min_length=1, max_length=4)
+    gap_kind: Literal["detail", "name"] = "detail"
 
 
 class TargetedInterpretationEnvelope(Contract):
     draft: ExtractionResult
-    gap_candidates: list[TargetedVisualGap] = Field(default_factory=list, max_length=4)
+    gap_candidates: list[TargetedVisualGap] = Field(
+        default_factory=list, max_length=TARGETED_CUE_LIMIT
+    )
 
 
 class TargetedVisualResolution(Contract):
@@ -185,7 +196,7 @@ class TargetedVisualResolution(Contract):
 
 
 class TargetedVisualResolutionEnvelope(Contract):
-    resolutions: list[TargetedVisualResolution] = Field(max_length=4)
+    resolutions: list[TargetedVisualResolution] = Field(max_length=TARGETED_CUE_LIMIT)
 
 
 class ValidatedTargetedDraft(Contract):
@@ -215,7 +226,12 @@ class InterpretationRequest(Contract):
     evidence_mode: EvidenceScope | None = None
     targeted_visual_pass: bool = False
     targeted_draft: ExtractionResult | None = None
-    targeted_gap_candidates: list[TargetedVisualGap] = Field(default_factory=list, max_length=4)
+    targeted_gap_candidates: list[TargetedVisualGap] = Field(
+        default_factory=list, max_length=TARGETED_CUE_LIMIT
+    )
+    targeted_frame_ids_by_candidate: dict[str, list[str]] = Field(default_factory=dict)
+    targeted_ocr_text_by_frame: dict[str, Text] = Field(default_factory=dict)
+    targeted_ocr_fallback_candidate_ids: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_evidence(self) -> Self:
@@ -296,7 +312,7 @@ def validate_result(raw: str, bundle: EvidenceBundle) -> ExtractionResult:
 
 
 def validate_targeted_response(raw: str, bundle: EvidenceBundle) -> ValidatedTargetedDraft:
-    """Validate a text-only draft and retain only actionable, timed cue candidates."""
+    """Validate a text-only draft and plan actionable lookups from its timed evidence."""
     try:
         decoded = json.loads(raw)
         if not isinstance(decoded, dict) or set(decoded) != {"draft", "gap_candidates"}:
@@ -320,6 +336,7 @@ def validate_targeted_response(raw: str, bundle: EvidenceBundle) -> ValidatedTar
     valid: list[TargetedVisualGap] = []
     rejected = 0
     seen_candidate_ids: set[str] = set()
+    covered_names: set[int] = set()
     generic_phrases = (
         "best places",
         "popular places",
@@ -337,7 +354,13 @@ def validate_targeted_response(raw: str, bundle: EvidenceBundle) -> ValidatedTar
         seen_candidate_ids.add(candidate.candidate_id)
         recommendation = draft.recommendations[candidate.recommendation_index - 1]
         missing_label = " ".join(candidate.missing_detail_label_he.casefold().split())
-        if any(
+        is_name_gap = candidate.gap_kind == "name"
+        if is_name_gap and (
+            recommendation.name is not None or candidate.recommendation_index in covered_names
+        ):
+            rejected += 1
+            continue
+        if not is_name_gap and any(
             " ".join(detail.label_he.casefold().split()) == missing_label
             for detail in recommendation.details
         ):
@@ -368,13 +391,54 @@ def validate_targeted_response(raw: str, bundle: EvidenceBundle) -> ValidatedTar
                 break
             cited_cues.append(cue)
         if not is_valid or not any(
-            subject_hint in " ".join(cue.text.casefold().split()) for cue in cited_cues
+            subject_hint in " ".join(cue.text.casefold().split())
+            for cue in (cited_cues[:1] if is_name_gap else cited_cues)
+        ):
+            rejected += 1
+            continue
+        if is_name_gap and not any(
+            ref.evidence_id == candidate.cue_refs[0].evidence_id
+            for ref in recommendation.evidence_refs
         ):
             rejected += 1
             continue
         valid.append(candidate)
+        if is_name_gap:
+            covered_names.add(candidate.recommendation_index)
+    name_candidates = [candidate for candidate in valid if candidate.gap_kind == "name"]
+    for index, recommendation in enumerate(draft.recommendations, 1):
+        if len(name_candidates) >= TARGETED_CUE_LIMIT:
+            break
+        if recommendation.name is not None or index in covered_names:
+            continue
+        for ref in recommendation.evidence_refs:
+            if not isinstance(ref, EvidenceReference) or ref.evidence_id not in text_by_id:
+                continue
+            # The draft citation already anchors this recommendation, even in a long cue.
+            candidate_id = f"unnamed-{index}"
+            while candidate_id in seen_candidate_ids:
+                candidate_id += "-host"
+            seen_candidate_ids.add(candidate_id)
+            name_candidates.append(
+                TargetedVisualGap(
+                    candidate_id=candidate_id,
+                    question="What exact name is shown for this recommendation?",
+                    subject_hint=text_by_id[ref.evidence_id].text,
+                    recommendation_index=index,
+                    missing_detail_label_he="\u05e9\u05dd \u05d4\u05de\u05e7\u05d5\u05dd",
+                    cue_refs=[ref],
+                    gap_kind="name",
+                )
+            )
+            break
+    detail_candidates = [item for item in valid if item.gap_kind == "detail"][
+        :TARGETED_DETAIL_LIMIT
+    ]
+    candidates = [*name_candidates, *detail_candidates]
     return ValidatedTargetedDraft(
-        draft=draft, gap_candidates=valid, rejected_candidate_count=rejected
+        draft=draft,
+        gap_candidates=candidates[:TARGETED_CUE_LIMIT],
+        rejected_candidate_count=rejected,
     )
 
 
@@ -384,7 +448,9 @@ def validate_targeted_resolutions(
     candidates: list[TargetedVisualGap],
     bundle: EvidenceBundle,
     selected_frames: list[FrameEvidence],
-) -> tuple[ExtractionResult, bool]:
+    *,
+    frame_ids_by_candidate: dict[str, list[str]] | None = None,
+) -> tuple[ExtractionResult, bool, list[str]]:
     try:
         envelope = TargetedVisualResolutionEnvelope.model_validate_json(raw)
     except ValidationError as error:
@@ -403,7 +469,9 @@ def validate_targeted_resolutions(
     recommendations = list(draft.recommendations)
     bilingual_names = list(draft.bilingual_names)
     resolved = False
+    rejected: list[str] = []
     for candidate_id, resolution in resolutions.items():
+        candidate = expected[candidate_id]
         if resolution.answer_he is None:
             if resolution.evidence_refs:
                 raise ResultValidationError(
@@ -422,26 +490,48 @@ def validate_targeted_resolutions(
                 raise ResultValidationError(
                     f"Candidate {candidate_id} cites a frame outside its selected visual pass."
                 )
-        recommendation_index = expected[candidate_id].recommendation_index - 1
+        if candidate.gap_kind == "name" and any(
+            ref.evidence_id not in (frame_ids_by_candidate or {}).get(candidate_id, [])
+            for ref in resolution.evidence_refs
+        ):
+            rejected.append(candidate_id)
+            continue
+        recommendation_index = candidate.recommendation_index - 1
         recommendation = recommendations[recommendation_index]
-        recommendations[recommendation_index] = recommendation.model_copy(
-            update={
+        if candidate.gap_kind == "name":
+            if recommendation.name is not None:
+                raise ResultValidationError(f"Candidate {candidate_id} cannot replace a name.")
+            update = {
+                "name": resolution.answer_he,
+                "evidence_refs": [*recommendation.evidence_refs, *resolution.evidence_refs],
+                "uncertainty_notes": [
+                    note
+                    for note in recommendation.uncertainty_notes
+                    if note != TARGETED_MISSING_NAME_NOTE
+                ],
+            }
+        else:
+            update = {
                 "details": [
                     *recommendation.details,
                     RecommendationDetail(
-                        label_he=expected[candidate_id].missing_detail_label_he,
+                        label_he=candidate.missing_detail_label_he,
                         value=resolution.answer_he,
                         evidence_refs=resolution.evidence_refs,
                     ),
                 ]
             }
-        )
+        recommendations[recommendation_index] = recommendation.model_copy(update=update)
         resolved = True
         bilingual_names.extend(
             name
             for name in resolution.bilingual_names
             if name.hebrew in resolution.answer_he
             or name.english.casefold() in resolution.answer_he.casefold()
+        )
+    if rejected and not resolved:
+        raise ResultValidationError(
+            f"Candidate(s) {', '.join(rejected)} cite a frame sampled for a different cue."
         )
     result = draft.model_copy(
         update={"recommendations": recommendations, "bilingual_names": bilingual_names}
@@ -455,4 +545,4 @@ def validate_targeted_resolutions(
             ]
         },
     )
-    return validate_result(result.model_dump_json(), visible_bundle), resolved
+    return validate_result(result.model_dump_json(), visible_bundle), resolved, rejected

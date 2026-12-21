@@ -21,6 +21,7 @@ from reels_to_text.copilot_adapter import CopilotInterpreter, CopilotSettings, _
 from reels_to_text.extraction import extract_bundle
 from reels_to_text.frames import TargetedFrameCollection, TargetedFrameMapping
 from reels_to_text.interpretation import (
+    TARGETED_MISSING_NAME_NOTE,
     ContactSheet,
     InterpretationError,
     InterpretationRequest,
@@ -34,6 +35,7 @@ from reels_to_text.models import (
     FrameEvidence,
     TextEvidence,
 )
+from reels_to_text.ocr import LocalOcrResult
 from reels_to_text.profiles import ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError
 
@@ -287,7 +289,7 @@ HEBREW_DIRECTION_CUE = " ".join(
 )
 
 
-def _saved_targeted_text_run(tmp_path):
+def _saved_targeted_text_run(tmp_path, *, text=HEBREW_DIRECTION_CUE):
     source = {
         "path": r"C:\videos\synthetic-source.mp4",
         "sha256": "a" * 64,
@@ -303,7 +305,7 @@ def _saved_targeted_text_run(tmp_path):
                     "kind": "speech",
                     "start_seconds": 1.0,
                     "end_seconds": 2.0,
-                    "text": HEBREW_DIRECTION_CUE,
+                    "text": text,
                 }
             ],
         }
@@ -365,15 +367,34 @@ def _fake_targeted_capture(output_directory, cues):
     return TargetedFrameCollection(evidence=[frame], mappings=[mapping])
 
 
+@pytest.mark.parametrize("gap", ["direction", "missing-name", "unreadable-name", "wrong-cue"])
 def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
-    sdk, monkeypatch, tmp_path
+    sdk, monkeypatch, tmp_path, gap
 ):
-    run_directory = _saved_targeted_text_run(tmp_path)
+    name_gap = gap != "direction"
+    text = (
+        "The first cafe is on the water and offers a boat ride."
+        if name_gap
+        else (HEBREW_DIRECTION_CUE)
+    )
+    run_directory = _saved_targeted_text_run(tmp_path, text=text)
     home = tmp_path / "home"
     home.mkdir()
+    raw_draft = json.loads(_targeted_draft_response(candidate=not name_gap))
+    answer = "Exit A"
+    candidate_id = "gap-001"
+    refs = [{"evidence_id": "targeted-frame-001", "timestamp_seconds": 1.5}]
+    if name_gap:
+        raw_draft["draft"]["recommendations"][0].update(
+            name=None, category="cafe", uncertainty_notes=[TARGETED_MISSING_NAME_NOTE]
+        )
+        candidate_id = "unnamed-1"
+        answer = "After the rain coffee"
+    if gap == "unreadable-name":
+        answer, refs = None, []
     sdk.effects = [
         lambda *_args, **_kwargs: SimpleNamespace(
-            data=SimpleNamespace(content=_targeted_draft_response())
+            data=SimpleNamespace(content=json.dumps(raw_draft))
         ),
         lambda *_args, **_kwargs: SimpleNamespace(
             data=SimpleNamespace(
@@ -381,14 +402,9 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
                     {
                         "resolutions": [
                             {
-                                "candidate_id": "gap-001",
-                                "answer_he": "Exit A",
-                                "evidence_refs": [
-                                    {
-                                        "evidence_id": "targeted-frame-001",
-                                        "timestamp_seconds": 1.5,
-                                    }
-                                ],
+                                "candidate_id": candidate_id,
+                                "answer_he": answer,
+                                "evidence_refs": refs,
                             }
                         ]
                     }
@@ -397,15 +413,32 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
         ),
     ]
     monkeypatch.setattr(
-        "reels_to_text.extraction.probe_video", lambda *_args, **_kwargs: SimpleNamespace()
+        "reels_to_text.extraction.probe_video",
+        lambda *_args, **_kwargs: SimpleNamespace(duration_seconds=10.0),
     )
     capture_calls = []
 
     def capture(_video, output_directory, cues, **_kwargs):
         capture_calls.append(cues)
-        return _fake_targeted_capture(output_directory, cues)
+        result = _fake_targeted_capture(output_directory, cues)
+        if gap == "wrong-cue":
+            result.mappings[0] = result.mappings[0].model_copy(
+                update={"candidate_id": "different-recommendation"}
+            )
+        return result
 
     monkeypatch.setattr("reels_to_text.extraction.capture_targeted_frames", capture)
+    monkeypatch.setattr(
+        "reels_to_text.extraction.recognize_frame_text",
+        lambda frames, _root: LocalOcrResult(
+            status="completed",
+            text_by_frame=(
+                {"targeted-frame-001": "After the rain coffee"}
+                if gap in {"missing-name", "wrong-cue"}
+                else {}
+            ),
+        ),
+    )
     monkeypatch.setattr(
         "reels_to_text.extraction.sample_frames",
         lambda *_args, **_kwargs: pytest.fail("Targeted scope must not sample the full video."),
@@ -422,21 +455,65 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
     )
     assert len(sdk.sessions) == 2
     assert len(capture_calls) == 1
+    if name_gap:
+        cue = capture_calls[0][0]
+        assert (cue.start_seconds, cue.interior_samples, cue.end_seconds) == (
+            0.0,
+            [0.5, 1.5, 3.5],
+            4.5,
+        )
     first_prompt, second_prompt = (
         json.loads(session.send_and_wait.call_args.args[0]) for session in sdk.sessions
     )
     assert first_prompt["contact_sheets"] == []
     assert "targeted_visual_gap_request" in first_prompt
     assert HEBREW_DIRECTION_CUE in first_prompt["targeted_visual_gap_request"]
-    assert "targeted_visual_follow_up" in second_prompt
-    assert output.result.recommendations[0].details[-1].value == "Exit A"
+    question = second_prompt["targeted_visual_follow_up"]["questions"][0]
+    assert question["sampled_frame_ids"] == ([] if gap == "wrong-cue" else ["targeted-frame-001"])
+    assert question["sampled_tiles"] == (
+        []
+        if gap == "wrong-cue"
+        else [
+            {
+                "attachment": "sheet-001.jpg",
+                "tile_number": 1,
+                "evidence_id": "targeted-frame-001",
+                "timestamp_seconds": 1.5,
+            }
+        ]
+    )
+    assert question["local_ocr_hints_unverified"] == (
+        []
+        if gap in {"direction", "unreadable-name", "wrong-cue"}
+        else [{"frame_id": "targeted-frame-001", "text": "After the rain coffee"}]
+    )
+    assert question["local_ocr_found_no_text_for_candidate"] == (
+        gap in {"unreadable-name", "wrong-cue"}
+    )
+    recommendation = output.result.recommendations[0]
+    if name_gap:
+        assert question["gap_kind"] == "name"
+        assert recommendation.name == (None if gap == "wrong-cue" else answer)
+        if recommendation.name is None:
+            assert recommendation.uncertainty_notes == [TARGETED_MISSING_NAME_NOTE]
+        else:
+            assert recommendation.evidence_refs[-1].evidence_id == "targeted-frame-001"
+            assert recommendation.uncertainty_notes == []
+            assert answer in (output.attempt_directory / "final-reply.md").read_text("utf-8")
+    else:
+        assert recommendation.details[-1].value == "Exit A"
     manifest = load_manifest(run_directory)
     assert len(manifest.bundle.evidence) == 2
     assert manifest.evidence_scope == "targeted"
-    assert manifest.visual_lookup_status == "match"
+    status = "failed" if gap == "wrong-cue" else "match" if answer is not None else "no_match"
+    assert manifest.visual_lookup_status == status
     lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
-    assert lookup["status"] == "match"
-    assert lookup["mappings"][0]["candidate_id"] == "gap-001"
+    assert lookup["status"] == status
+    assert lookup["candidates"][0]["candidate_id"] == candidate_id
+    assert lookup["ocr"]["status"] == ("not_requested" if gap == "direction" else "completed")
+    assert lookup["submitted_frame_ids"] == (["targeted-frame-001"])
+    if gap == "wrong-cue":
+        assert "different cue" in lookup["failure_reason"]
 
 
 @pytest.mark.parametrize(("sign_text", "resolved"), [("EXIT A", True), ("SHOP B", False)])
@@ -592,7 +669,8 @@ def test_targeted_extraction_keeps_text_draft_when_visual_request_fails(sdk, mon
         ConnectionError("Synthetic visual transport loss"),
     ]
     monkeypatch.setattr(
-        "reels_to_text.extraction.probe_video", lambda *_args, **_kwargs: SimpleNamespace()
+        "reels_to_text.extraction.probe_video",
+        lambda *_args, **_kwargs: SimpleNamespace(duration_seconds=10.0),
     )
     monkeypatch.setattr(
         "reels_to_text.extraction.capture_targeted_frames",
@@ -1474,7 +1552,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
         if len(sdk.sessions) == 1:
             assert f"scope={scope}" in disclosure
             assert {
-                "targeted": "eight selected frames",
+                "targeted": "40 selected frames",
                 "text-only": "sends no images",
                 "multimodal": "40 selected frames",
             }[scope] in disclosure

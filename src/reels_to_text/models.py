@@ -24,6 +24,10 @@ DescriptionOrigin = Literal["user_supplied", "soclip"]
 VisualLookupStatus = Literal[
     "not_applicable", "not_searched", "in_progress", "match", "no_match", "failed", "limited"
 ]
+TARGETED_CUE_LIMIT = 8
+TARGETED_DETAIL_LIMIT = 4
+TARGETED_SAMPLES_PER_NAME = 5
+TARGETED_FRAME_LIMIT = TARGETED_CUE_LIMIT * TARGETED_SAMPLES_PER_NAME
 
 
 def _check_description_text(value: str) -> str:

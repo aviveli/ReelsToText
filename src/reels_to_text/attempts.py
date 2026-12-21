@@ -15,7 +15,16 @@ from reels_to_text.final_reply import (
 )
 from reels_to_text.frames import TargetedFrameMapping
 from reels_to_text.interpretation import InterpretationError, TargetedVisualGap
-from reels_to_text.models import Contract, EvidenceScope, FrameEvidence, Text, VisualLookupStatus
+from reels_to_text.models import (
+    TARGETED_CUE_LIMIT,
+    TARGETED_FRAME_LIMIT,
+    Contract,
+    EvidenceScope,
+    FrameEvidence,
+    Text,
+    VisualLookupStatus,
+)
+from reels_to_text.ocr import TargetedOcrRecord
 from reels_to_text.profiles import ExtractionProfile
 from reels_to_text.rendering import RecommendationReply
 
@@ -52,10 +61,15 @@ class AttemptRecord(Contract):
 
 class TargetedLookupRecord(Contract):
     status: VisualLookupStatus
-    candidates: list[TargetedVisualGap] = Field(default_factory=list, max_length=4)
+    candidates: list[TargetedVisualGap] = Field(default_factory=list, max_length=TARGETED_CUE_LIMIT)
     rejected_candidate_count: int = Field(default=0, ge=0)
-    frames: list[FrameEvidence] = Field(default_factory=list, max_length=8)
-    mappings: list[TargetedFrameMapping] = Field(default_factory=list, max_length=16)
+    rejected_resolution_ids: list[Text] = Field(default_factory=list, max_length=TARGETED_CUE_LIMIT)
+    ocr: TargetedOcrRecord | None = None
+    submitted_frame_ids: list[Text] = Field(default_factory=list, max_length=TARGETED_FRAME_LIMIT)
+    frames: list[FrameEvidence] = Field(default_factory=list, max_length=TARGETED_FRAME_LIMIT)
+    mappings: list[TargetedFrameMapping] = Field(
+        default_factory=list, max_length=TARGETED_FRAME_LIMIT
+    )
     failure_reason: Text | None = None
 
 
