@@ -170,11 +170,10 @@ def _report_saved_reply(
     limitations: Sequence[str] = ("Sampling/resizing may hide brief or small text.",),
 ) -> int:
     print(output.reply_he)
-    print(
-        f"Result and replies saved at {output.attempt_directory} "
-        f"({FINAL_REPLY_FILENAME}, {FINAL_REPLY_HTML_FILENAME}).",
-        file=sys.stderr,
-    )
+    print(f"Result and replies saved at {output.attempt_directory}:", file=sys.stderr)
+    for name in (FINAL_REPLY_FILENAME, FINAL_REPLY_HTML_FILENAME):
+        # URIs percent-encode spaces so terminals render the whole path as one link.
+        print(f"  {(output.attempt_directory / name).resolve().as_uri()}", file=sys.stderr)
     for limitation in limitations:
         print(limitation, file=sys.stderr)
     if output.cleanup_errors:

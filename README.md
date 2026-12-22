@@ -672,7 +672,8 @@ supplied subtitles, or original description file. The run can be relocated with
 its retained files. Each interpretation saves a new
 `RUN\attempts\attempt-<unique-id>` containing `result.json`, `reply.txt`,
 `final-reply.md`, `final-reply.html`, and `attempt.json`. The Markdown and HTML
-files provide reader-friendly copies of the validated result. Attempts that use
+files provide reader-friendly copies of the validated result. On success, the
+console prints both files as clickable `file:///` links. Attempts that use
 images also retain contact sheets and their mapping. Prior attempts and retained
 frames remain unchanged.
 Re-interpretation defaults to the scope recorded in the manifest and never

@@ -400,6 +400,8 @@ def test_agent_cli_publishes_only_saved_hebrew_with_disclosure_and_private_trace
     assert "Agent state=succeeded" in console.err
     assert "agent-run.json" in console.err
     assert "Result and replies saved" in console.err
+    for name in ("final-reply.md", "final-reply.html"):
+        assert (saved.attempt_directory / name).resolve().as_uri() in console.err
     assert load_agent_state(collection.preflight.run_directory).state == "succeeded"
     assert not (collection.preflight.run_directory / "temporary-media" / "audio.wav").exists()
     assert collection.preflight.video.path.read_bytes() == b"synthetic authorized video"
