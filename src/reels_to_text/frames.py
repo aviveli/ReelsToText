@@ -14,7 +14,19 @@ from reels_to_text.media import (
     ProbedVideo,
     decoded_video_timestamps,
 )
-from reels_to_text.models import Contract, FrameEvidence, Text
+from reels_to_text.models import (
+    TARGETED_CAPTURE_LIMIT,
+    TARGETED_CUE_LIMIT,
+    TARGETED_LABEL_SCAN_LIMIT,
+    TARGETED_SAMPLES_PER_NAME,
+    TARGETED_WINDOW_CAPTURE_LIMIT,
+    Contract,
+    FrameEvidence,
+    Text,
+    Timestamp,
+)
+
+LABEL_SCAN_CUE_ID = "label-scan"
 
 
 class FrameSamplingSettings(Contract):
@@ -27,8 +39,14 @@ class TargetedFrameSettings(Contract):
     lead_seconds: float = Field(default=1.0, ge=0, le=1, allow_inf_nan=False)
     lag_seconds: float = Field(default=1.0, ge=0, le=1, allow_inf_nan=False)
     max_window_seconds: float = Field(default=5.0, gt=0, le=5, allow_inf_nan=False)
-    max_cues: int = Field(default=4, ge=1, le=4)
-    max_frames: int = Field(default=8, ge=1, le=8)
+    name_window_seconds: float = Field(default=8.0, gt=0, le=8, allow_inf_nan=False)
+    max_cues: int = Field(default=TARGETED_CUE_LIMIT, ge=1, le=TARGETED_CUE_LIMIT)
+    max_frames: int = Field(
+        default=TARGETED_WINDOW_CAPTURE_LIMIT,
+        ge=1,
+        le=TARGETED_WINDOW_CAPTURE_LIMIT,
+    )
+    label_scan_interval_seconds: float = Field(default=1.0, ge=0.25, le=2, allow_inf_nan=False)
     max_edge: int = Field(default=1280, ge=2, le=1280)
     deadline_seconds: float = Field(default=90.0, gt=0, le=120, allow_inf_nan=False)
 
@@ -38,11 +56,19 @@ class TargetedFrameCue(Contract):
     candidate_id: Text | None = None
     start_seconds: float = Field(ge=0, allow_inf_nan=False)
     end_seconds: float = Field(ge=0, allow_inf_nan=False)
+    interior_samples: list[Timestamp] = Field(
+        default_factory=list, max_length=TARGETED_SAMPLES_PER_NAME - 2
+    )
+    name_lookup: bool = False
 
     @model_validator(mode="after")
     def check_interval(self) -> Self:
         if self.end_seconds < self.start_seconds:
             raise ValueError("Targeted frame cue ends before it starts.")
+        if any(
+            not self.start_seconds <= sample <= self.end_seconds for sample in self.interior_samples
+        ):
+            raise ValueError("Targeted interior samples must remain inside their cue.")
         return self
 
 
@@ -67,8 +93,8 @@ class TargetedFrameMapping(Contract):
 
 
 class TargetedFrameCollection(Contract):
-    evidence: list[FrameEvidence] = Field(max_length=8)
-    mappings: list[TargetedFrameMapping] = Field(max_length=16)
+    evidence: list[FrameEvidence] = Field(max_length=TARGETED_CAPTURE_LIMIT)
+    mappings: list[TargetedFrameMapping] = Field(max_length=TARGETED_CAPTURE_LIMIT)
 
     @model_validator(mode="after")
     def check_mapping(self) -> Self:
@@ -233,12 +259,17 @@ def capture_targeted_frames(
 
     windows = []
     for cue in cues:
-        start = max(0.0, cue.start_seconds - settings.lead_seconds)
-        end = min(video.duration_seconds, cue.end_seconds + settings.lag_seconds)
+        lead, lag = settings.lead_seconds, settings.lag_seconds
+        limit = settings.name_window_seconds if cue.name_lookup else settings.max_window_seconds
+        if cue.name_lookup and lead + lag > 0:
+            slack = max(0.0, limit - (cue.end_seconds - cue.start_seconds))
+            scale = min(1.0, slack / (lead + lag))
+            lead *= scale
+            lag *= scale
+        start = max(0.0, cue.start_seconds - lead)
+        end = min(video.duration_seconds, cue.end_seconds + lag)
         span = end - start
-        if span > settings.max_window_seconds and not math.isclose(
-            span, settings.max_window_seconds
-        ):
+        if span > limit and not math.isclose(span, limit):
             raise MediaStageError("frames", "Targeted frame window exceeds its configured limit.")
         windows.append((cue, start, end))
 
@@ -259,7 +290,7 @@ def capture_targeted_frames(
     requests: list[tuple[str, str | None, float, float, float]] = []
     selected: dict[int, None] = {}
     for cue, start, end in windows:
-        targets = {cue.start_seconds, cue.end_seconds}
+        targets = {cue.start_seconds, cue.end_seconds, *cue.interior_samples}
         for target in sorted(targets):
             index = _nearest_index(timestamps, target, start, end)
             if index is None:
@@ -270,21 +301,121 @@ def capture_targeted_frames(
         raise MediaStageError("frames", "Targeted frames exceed the configured frame limit.")
 
     indices = sorted(selected)
+    evidence = _write_selected_frames(
+        video,
+        timestamps,
+        indices,
+        output_directory,
+        directory_name="targeted-frames",
+        id_prefix="targeted-frame",
+        max_edge=settings.max_edge,
+        tools=bounded_tools(),
+    )
+    frame_ids = {index: item.id for index, item in zip(indices, evidence, strict=True)}
+    mappings = [
+        TargetedFrameMapping(
+            frame_id=frame_ids[index],
+            cue_id=cue_id,
+            candidate_id=candidate_id,
+            requested_timestamp_seconds=requested,
+            actual_timestamp_seconds=timestamps[index],
+            window_start_seconds=start,
+            window_end_seconds=end,
+        )
+        for cue_id, candidate_id, requested, start, end in requests
+        for index in [_nearest_index(timestamps, requested, start, end)]
+        if index is not None
+    ]
+    return TargetedFrameCollection(evidence=evidence, mappings=mappings)
+
+
+def capture_label_scan(
+    video: ProbedVideo,
+    output_directory: str | Path,
+    *,
+    tools: MediaTools | None = None,
+    settings: TargetedFrameSettings | None = None,
+) -> TargetedFrameCollection:
+    """Capture a bounded timeline for local OCR label detection only."""
+    settings = settings if settings is not None else TargetedFrameSettings()
+    tools = tools if tools is not None else MediaTools()
+    deadline = time.monotonic() + settings.deadline_seconds
+
+    def bounded_tools() -> MediaTools:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise MediaStageError("frames", "Label scan exceeded its deadline.")
+        return MediaTools(
+            ffmpeg=tools.ffmpeg,
+            ffprobe=tools.ffprobe,
+            timeout_seconds=min(tools.timeout_seconds, remaining),
+        )
+
+    timestamps = _timestamps(video, bounded_tools())
+    end = timestamps[-1]
+    count = min(
+        TARGETED_LABEL_SCAN_LIMIT,
+        max(1, math.floor(end / settings.label_scan_interval_seconds) + 1),
+    )
+    step = end / (count - 1) if count > 1 else 0.0
+    indices = sorted(
+        {
+            index
+            for number in range(count)
+            for index in [_nearest_index(timestamps, number * step, 0.0, end)]
+            if index is not None
+        }
+    )
+    evidence = _write_selected_frames(
+        video,
+        timestamps,
+        indices,
+        output_directory,
+        directory_name="label-scan-frames",
+        id_prefix="label-scan-frame",
+        max_edge=settings.max_edge,
+        tools=bounded_tools(),
+    )
+    mappings = [
+        TargetedFrameMapping(
+            frame_id=item.id,
+            cue_id=LABEL_SCAN_CUE_ID,
+            requested_timestamp_seconds=item.timestamp_seconds,
+            actual_timestamp_seconds=item.timestamp_seconds,
+            window_start_seconds=0.0,
+            window_end_seconds=end,
+        )
+        for item in evidence
+    ]
+    return TargetedFrameCollection(evidence=evidence, mappings=mappings)
+
+
+def _write_selected_frames(
+    video: ProbedVideo,
+    timestamps: list[float],
+    indices: list[int],
+    output_directory: str | Path,
+    *,
+    directory_name: str,
+    id_prefix: str,
+    max_edge: int,
+    tools: MediaTools,
+) -> list[FrameEvidence]:
     selection = "+".join(f"eq(n\\,{index})" for index in indices)
     scale = (
-        f"scale=w='min(iw,{settings.max_edge})':h='min(ih,{settings.max_edge})':"
+        f"scale=w='min(iw,{max_edge})':h='min(ih,{max_edge})':"
         "force_original_aspect_ratio=decrease:force_divisible_by=2"
     )
     try:
-        directory = Path(output_directory).resolve() / "targeted-frames"
+        directory = Path(output_directory).resolve() / directory_name
         directory.parent.mkdir(parents=True, exist_ok=True)
         directory.mkdir()
     except (OSError, ValueError) as error:
         raise MediaStageError(
-            "frames", f"Cannot create a new targeted-frames directory: {error}"
+            "frames", f"Cannot create a new {directory_name} directory."
         ) from error
     try:
-        bounded_tools().run(
+        tools.run(
             "ffmpeg",
             [
                 "-nostdin",
@@ -319,32 +450,17 @@ def capture_targeted_frames(
     except MediaStageError as error:
         raise MediaStageError(
             "frames",
-            f"Targeted extraction failed; partial frames may remain at {directory}. {error}",
+            f"Extraction failed; partial frames may remain at {directory}. {error}",
         ) from error
 
-    frame_ids = {index: f"targeted-frame-{number:03d}" for number, index in enumerate(indices, 1)}
     evidence = [
         FrameEvidence(
-            id=frame_ids[index],
+            id=f"{id_prefix}-{number:03d}",
             kind="frame",
             timestamp_seconds=timestamps[index],
-            path=str(Path("targeted-frames") / f"frame-{number:03d}.jpg"),
+            path=str(Path(directory_name) / f"frame-{number:03d}.jpg"),
         )
-        for number, index in enumerate(indices, 1)
-    ]
-    mappings = [
-        TargetedFrameMapping(
-            frame_id=frame_ids[index],
-            cue_id=cue_id,
-            candidate_id=candidate_id,
-            requested_timestamp_seconds=requested,
-            actual_timestamp_seconds=timestamps[index],
-            window_start_seconds=start,
-            window_end_seconds=end,
-        )
-        for cue_id, candidate_id, requested, start, end in requests
-        for index in [_nearest_index(timestamps, requested, start, end)]
-        if index is not None
+        for number, index in enumerate(indices, start=1)
     ]
     try:
         expected = {directory / Path(item.path).name for item in evidence}
@@ -352,11 +468,10 @@ def capture_targeted_frames(
             path.stat().st_size == 0 for path in expected
         ):
             raise MediaStageError(
-                "frames",
-                f"Targeted images do not match selected decoded frames; inspect {directory}.",
+                "frames", f"Extracted images do not match selected frames; inspect {directory}."
             )
     except OSError as error:
         raise MediaStageError(
-            "frames", f"Cannot inspect targeted images at {directory}."
+            "frames", f"Cannot inspect extracted images at {directory}."
         ) from error
-    return TargetedFrameCollection(evidence=evidence, mappings=mappings)
+    return evidence

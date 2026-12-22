@@ -20,7 +20,7 @@ from reels_to_text.extraction import extract_bundle, reinterpret_bundle, resolve
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.interpretation import EvidenceScope, InterpretationError
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
-from reels_to_text.models import FrameEvidence, PostDescriptionEvidence
+from reels_to_text.models import TARGETED_FRAME_LIMIT, FrameEvidence, PostDescriptionEvidence
 from reels_to_text.profiles import ExtractionProfile, load_profile
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
@@ -97,8 +97,8 @@ def _extract_run(
 ) -> int:
     visual_disclosure = {
         "targeted": (
-            "Targeted scope can send contact sheets of up to eight selected frames in "
-            "one additional request."
+            f"Targeted scope can send contact sheets of up to {TARGETED_FRAME_LIMIT} selected "
+            "frames in one additional request."
         ),
         "text-only": "Text-only scope sends no images.",
         "multimodal": (

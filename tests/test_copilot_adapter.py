@@ -34,6 +34,7 @@ from reels_to_text.models import (
     FrameEvidence,
     TextEvidence,
 )
+from reels_to_text.ocr import LocalOcrResult
 from reels_to_text.profiles import ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError
 
@@ -397,7 +398,8 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
         ),
     ]
     monkeypatch.setattr(
-        "reels_to_text.extraction.probe_video", lambda *_args, **_kwargs: SimpleNamespace()
+        "reels_to_text.extraction.probe_video",
+        lambda *_args, **_kwargs: SimpleNamespace(duration_seconds=7.0),
     )
     capture_calls = []
 
@@ -410,6 +412,14 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
         "reels_to_text.extraction.sample_frames",
         lambda *_args, **_kwargs: pytest.fail("Targeted scope must not sample the full video."),
         raising=False,
+    )
+    monkeypatch.setattr(
+        "reels_to_text.extraction.capture_label_scan",
+        lambda *_args, **_kwargs: pytest.fail("Named recommendations must not trigger OCR scans."),
+    )
+    monkeypatch.setattr(
+        "reels_to_text.extraction.recognize_frame_text",
+        lambda *_args, **_kwargs: pytest.fail("Named recommendations must not trigger OCR."),
     )
     output = asyncio.run(
         extract_bundle(
@@ -437,6 +447,114 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
     lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
     assert lookup["status"] == "match"
     assert lookup["mappings"][0]["candidate_id"] == "gap-001"
+
+
+def test_unnamed_timed_recommendation_uses_local_scan_and_submits_only_matched_frame(
+    sdk, monkeypatch, tmp_path
+):
+    run_directory = _saved_targeted_text_run(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    unnamed = {
+        "schema_version": 2,
+        "recommendations": [
+            {
+                "name": None,
+                "category": "food",
+                "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
+                "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 1.5}],
+                "uncertainty_notes": ["\u05d4\u05e9\u05dd \u05dc\u05d0 \u05d1\u05e8\u05d5\u05e8."],
+            }
+        ],
+    }
+    sdk.effects = [
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=SimpleNamespace(content=json.dumps({"draft": unnamed, "gap_candidates": []}))
+        ),
+        lambda *_args, **_kwargs: SimpleNamespace(
+            data=SimpleNamespace(
+                content=json.dumps(
+                    {
+                        "resolutions": [
+                            {
+                                "candidate_id": "unnamed-1",
+                                "answer_he": "Cafe Kafe",
+                                "evidence_refs": [
+                                    {
+                                        "evidence_id": "label-scan-frame-001",
+                                        "timestamp_seconds": 4.0,
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                )
+            )
+        ),
+    ]
+    monkeypatch.setattr(
+        "reels_to_text.extraction.probe_video",
+        lambda *_args, **_kwargs: SimpleNamespace(duration_seconds=10.0),
+    )
+    monkeypatch.setattr(
+        "reels_to_text.extraction.capture_targeted_frames",
+        lambda _video, output_directory, cues, **_kwargs: _fake_targeted_capture(
+            output_directory, cues
+        ),
+    )
+
+    def fake_label_scan(_video, output_directory, **_kwargs):
+        directory = output_directory / "label-scan-frames"
+        directory.mkdir()
+        Image.new("RGB", (64, 64), "white").save(directory / "frame-001.jpg", format="JPEG")
+        frame = FrameEvidence(
+            id="label-scan-frame-001",
+            kind="frame",
+            timestamp_seconds=4.0,
+            path=r"label-scan-frames\frame-001.jpg",
+        )
+        mapping = TargetedFrameMapping(
+            frame_id=frame.id,
+            cue_id="label-scan",
+            requested_timestamp_seconds=4.0,
+            actual_timestamp_seconds=4.0,
+            window_start_seconds=0.0,
+            window_end_seconds=10.0,
+        )
+        return TargetedFrameCollection(evidence=[frame], mappings=[mapping])
+
+    monkeypatch.setattr("reels_to_text.extraction.capture_label_scan", fake_label_scan)
+
+    def fake_ocr(frames, _frame_root):
+        if frames[0].id.startswith("label-scan-"):
+            return LocalOcrResult(status="completed", text_by_frame={frames[0].id: "Cafe Kafe"})
+        return LocalOcrResult(status="completed")
+
+    monkeypatch.setattr("reels_to_text.extraction.recognize_frame_text", fake_ocr)
+    output = asyncio.run(
+        extract_bundle(
+            run_directory,
+            tmp_path / "source.mp4",
+            settings=CopilotSettings(home=str(home)),
+            evidence_scope="targeted",
+            tools=MediaTools(),
+        )
+    )
+    assert len(sdk.sessions) == 2
+    second_prompt = json.loads(sdk.sessions[1].send_and_wait.call_args.args[0])
+    sent_refs = [
+        ref
+        for sheet in second_prompt["contact_sheets"]
+        for ref in sheet["tiles_in_row_major_order"]
+    ]
+    assert [ref["evidence_id"] for ref in sent_refs] == ["label-scan-frame-001"]
+    assert output.result.recommendations[0].name == "Cafe Kafe"
+    lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
+    assert lookup["ocr"]["status"] == "completed"
+    assert lookup["ocr"]["selected_frame_ids_by_candidate"] == {
+        "unnamed-1": ["label-scan-frame-001"]
+    }
+    assert lookup["frames"][0]["id"] == "label-scan-frame-001"
 
 
 @pytest.mark.parametrize(("sign_text", "resolved"), [("EXIT A", True), ("SHOP B", False)])
@@ -592,7 +710,8 @@ def test_targeted_extraction_keeps_text_draft_when_visual_request_fails(sdk, mon
         ConnectionError("Synthetic visual transport loss"),
     ]
     monkeypatch.setattr(
-        "reels_to_text.extraction.probe_video", lambda *_args, **_kwargs: SimpleNamespace()
+        "reels_to_text.extraction.probe_video",
+        lambda *_args, **_kwargs: SimpleNamespace(duration_seconds=7.0),
     )
     monkeypatch.setattr(
         "reels_to_text.extraction.capture_targeted_frames",
@@ -1474,7 +1593,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
         if len(sdk.sessions) == 1:
             assert f"scope={scope}" in disclosure
             assert {
-                "targeted": "eight selected frames",
+                "targeted": "40 selected frames",
                 "text-only": "sends no images",
                 "multimodal": "40 selected frames",
             }[scope] in disclosure

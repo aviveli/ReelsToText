@@ -46,7 +46,7 @@ and, for the agent, the controller too. `--language he` remains local recognitio
 Replace the UTF-8 description path, or omit `--description-file` if none is supplied.
 
 Deterministic extraction starts with text, then captures frames only for validated
-visual gaps. It does not sample the full timeline:
+visual gaps. It scans across the timeline locally only for eligible name gaps:
 
 ```powershell
 .\.venv\Scripts\reels-to-text.exe extract 'C:\videos\case-01.mp4' `
@@ -60,15 +60,14 @@ visual gaps. It does not sample the full timeline:
 ```
 
 The first request sends selected speech/subtitles and any supplied post description
-to Copilot for a Hebrew draft and up to four specific, actionable visual questions.
-Python rejects candidates without a matching timed speech/subtitle cue or whose
-detail label is already present in the draft. It captures one batch only: at most
-four cue windows, five seconds per window with no more than one second of lead or
-lag, eight actual decoded frames, and a 90-second capture deadline. At most one
-additional interpretation request receives those selected images. There are no
-targeted transport retries or full-video fallback. A failed or limited visual pass
-retains the validated text draft and reports the outcome. Frame lookup never starts
-from an untimed description alone.
+to Copilot for a Hebrew draft and specific, actionable visual questions. The host
+rejects unsupported or already answered questions. It can also add name gaps for
+unnamed recommendations with timed speech or subtitle citations. It checks up to
+eight gaps in total, including up to four detail gaps. At most one additional
+interpretation request receives selected images, not the full reel. There are no
+targeted transport retries. A failed or limited visual pass retains the validated
+text draft and reports the outcome. Frame lookup never starts from an untimed
+description alone.
 
 Use explicit text-only scope to disable visual lookup, or full multimodal scope to
 send all selected Zakira scenes in a single interpretation:
@@ -109,14 +108,21 @@ never falls back to interval sampling.
 Targeted capture uses bounded host FFmpeg decoding rather than Zakira: the
 current Zakira scene interface has no verified single-cue capture route with
 trusted actual timestamps. The host resolves timed cues against decoded frame
-timestamps, captures only within cue windows (one-second lead/lag; five-second
-maximum window), and retains each requested time beside the actual decoded
-time. It allows at most four cues and eight frames per batch. Variable-rate and
-nonzero-start timelines use the first decoded video frame as time zero. This
-capture route is used only after the targeted model response passes Python
-validation. Lookup scope/outcome and captured frames are retained in the manifest;
-candidate questions, cue citations, and requested/actual frame mappings are kept
-with the corresponding attempt.
+timestamps and retains each requested time beside the actual decoded time.
+Detail lookups use cue windows of at most five seconds. An unnamed
+recommendation with a valid timed speech/subtitle citation also gets up to nine
+samples across an eight-second name window. On Windows, when local OCR is
+available, the host scans up to 120 frames across the reel to find repeated
+on-screen labels. Scan frames remain local; OCR only selects frames and is not
+evidence. The follow-up sends only selected frames, capped at 40, for visual
+confirmation. If OCR is unavailable or finds no matching label, the cue-window
+frames remain the fallback. Fully named recommendations and runs without an
+eligible timed name cue do not trigger this scan. Variable-rate and nonzero-start
+timelines use the first decoded video frame as time zero. This capture route is
+used only after the targeted model response passes Python validation. Lookup
+scope/outcome and submitted frames are retained in the manifest; candidate
+questions, cue citations, OCR selection metadata, and requested/actual frame
+mappings are kept with the corresponding attempt.
 
 Agent text scope never collects or sends frames and needs no Zakira:
 
@@ -579,7 +585,7 @@ default 180-second interpretation deadline. Extraction accepts videos up to
 
 | Extraction scope | Evidence and limits |
 | --- | --- |
-| `targeted` (default) | Sends text first. For up to four gaps with timed cues, it can sample the cited time and a later point in the same cue. Each window is at most five seconds. One batch can take up to 90 seconds and supply up to eight frames in one additional request. Without an eligible cue, it sends no images. |
+| `targeted` (default) | Sends text first. It can check up to eight gaps with timed cues. Detail windows are at most five seconds. For an unnamed recommendation, local Windows OCR scans up to 120 frames only when a valid timed name cue exists; it sends at most 40 selected frames for confirmation. If OCR is unavailable or finds no label, cue-window frames remain the fallback. Named recommendations do not trigger the full-reel scan. |
 | `text-only` | Sends text only. It collects no frames and cannot recover visual-only details. |
 | `multimodal` | Uses Zakira for scene frames and first/last decoded frames, up to 40 total. It sends their contact sheets with the text. Sampling can miss brief details, and resized images can obscure small text. |
 

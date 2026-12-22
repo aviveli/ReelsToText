@@ -47,6 +47,7 @@ from reels_to_text.models import (
     TextEvidence,
     VisualLookupStatus,
 )
+from reels_to_text.ocr import TargetedOcrRecord
 from reels_to_text.profiles import ExtractionProfile, ProfileError, load_profile
 from reels_to_text.rendering import ReplyFormattingError, validate_and_render
 from reels_to_text.sdk_lifecycle import (
@@ -323,6 +324,7 @@ class CopilotInterpreter:
         rejected_candidate_count: int = 0,
         frames: list[FrameEvidence] | None = None,
         mappings: list[TargetedFrameMapping] | None = None,
+        ocr_record: TargetedOcrRecord | None = None,
         failure_reason: str | None = None,
     ) -> SavedRecommendationReply:
         visible_bundle = bundle.model_copy(
@@ -341,6 +343,7 @@ class CopilotInterpreter:
                 rejected_candidate_count=rejected_candidate_count,
                 frames=frames or [],
                 mappings=mappings or [],
+                ocr=ocr_record,
                 failure_reason=failure_reason,
             )
         )
@@ -374,6 +377,7 @@ class CopilotInterpreter:
         frame_root: Path,
         profile: ExtractionProfile | None = None,
         rejected_candidate_count: int = 0,
+        ocr_record: TargetedOcrRecord | None = None,
     ) -> SavedRecommendationReply:
         if self.evidence_mode != "targeted" or not frames or not candidates:
             raise InterpretationError("A targeted visual request requires candidates and frames.")
@@ -387,9 +391,18 @@ class CopilotInterpreter:
             targeted_draft=draft,
             targeted_gap_candidates=candidates,
         )
+        frame_ids_by_candidate: dict[str, list[str]] = {}
+        for mapping in mappings:
+            if mapping.candidate_id is not None:
+                frame_ids_by_candidate.setdefault(mapping.candidate_id, []).append(mapping.frame_id)
         try:
             result, matched = validate_targeted_resolutions(
-                response.raw, draft, candidates, bundle, frames
+                response.raw,
+                draft,
+                candidates,
+                bundle,
+                frames,
+                frame_ids_by_candidate=frame_ids_by_candidate,
             )
         except ResultValidationError as error:
             response.attempt.fail("validation", error)
@@ -405,6 +418,7 @@ class CopilotInterpreter:
                 rejected_candidate_count=rejected_candidate_count,
                 frames=frames,
                 mappings=mappings,
+                ocr=ocr_record,
             )
         )
         visible_bundle = bundle.model_copy(

@@ -100,12 +100,24 @@ Full multimodal runs SHALL collect scene frames and first/last decoded-frame anc
 - **AND** the run discloses its text-only coverage rather than claiming the whole video contains no recommendations
 
 ### Requirement: Targeted visual collection
-In targeted mode, the system SHALL collect frames only within bounded windows around accepted timed text cues. It MUST collect no frames if no cue qualifies. It SHALL retain the attempted question, cue, outcome, and selected frame identifiers and decoded timestamps. It MUST NOT substitute full-video sampling.
+In targeted mode, the system SHALL collect frames within bounded windows around accepted timed text cues. It can also run a local label scan for eligible name gaps. It MUST NOT use that scan as full-reel visual interpretation. It SHALL retain lookup questions, cues, outcomes, OCR selection metadata, and submitted frame identifiers and timestamps.
 
 #### Scenario: A spoken instruction points to an unspecified sign
 - **WHEN** a timed speech cue leaves the direction unresolved and qualifies for visual lookup
 - **THEN** the system collects one bounded batch near the cue and retains actual decoded timestamps
 - **AND** a requested seek time is not treated as the actual frame time
+
+#### Scenario: An unnamed recommendation may have an on-screen name
+- **WHEN** a recommendation has no name and cites timed speech or subtitle evidence, and local Windows OCR is available
+- **THEN** the system scans no more than 120 reel frames locally for repeated labels
+- **AND** only selected confirmation frames, capped at 40, are sent for visual interpretation
+- **AND** the OCR text does not become a recommendation name or citation without frame confirmation
+- **AND** bounded cue-window frames remain the fallback when OCR fails or finds no match
+
+#### Scenario: Name lookup has no eligible cue or local OCR
+- **WHEN** every recommendation is named, no unnamed recommendation has a timed text citation, or Windows OCR is unavailable
+- **THEN** the system does not run the full-reel label scan
+- **AND** any eligible cue-window frames remain the only visual fallback
 
 #### Scenario: The visual pass cannot finish
 - **WHEN** targeted collection fails or reaches its budget

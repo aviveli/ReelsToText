@@ -13,13 +13,22 @@ from reels_to_text.bundles import (
 from reels_to_text.cleanup import cleanup_media, cleanup_owned_media
 from reels_to_text.copilot_adapter import CopilotInterpreter, CopilotSettings
 from reels_to_text.frames import (
+    LABEL_SCAN_CUE_ID,
     TargetedFrameCue,
+    TargetedFrameMapping,
     TargetedFrameSettings,
+    capture_label_scan,
     capture_targeted_frames,
 )
-from reels_to_text.interpretation import EvidenceScope, InterpretationError
+from reels_to_text.interpretation import EvidenceScope, InterpretationError, TargetedVisualGap
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
 from reels_to_text.models import FrameEvidence, TextEvidence, VisualLookupStatus
+from reels_to_text.ocr import (
+    LocalOcrResult,
+    match_scanned_name_frames,
+    recognize_frame_text,
+    select_named_frames,
+)
 from reels_to_text.profiles import ExtractionProfile
 
 
@@ -44,6 +53,57 @@ def resolve_reinterpret_scope(
     manifest = load_manifest(run)
     state = recovery_agent_state(run, manifest)
     return _effective_reinterpret_scope(manifest, state, evidence_scope)
+
+
+def _targeted_frame_cues(
+    candidates: list[TargetedVisualGap],
+    text_by_id: dict[str, TextEvidence],
+    frame_settings: TargetedFrameSettings,
+    duration: float,
+) -> list[TargetedFrameCue]:
+    samples: list[list[float]] = []
+    for candidate in candidates:
+        ref = candidate.cue_refs[0]
+        text = text_by_id.get(ref.evidence_id)
+        if text is None:
+            raise InterpretationError("A validated visual candidate lost its timed text cue.")
+        anchor = ref.timestamp_seconds
+        if candidate.gap_kind == "name":
+            step = min(1.0, frame_settings.name_window_seconds / 8)
+            offsets = (0, -1, 1, -2, 2, -3, 3, -4, 4)
+            times = [min(duration, max(0.0, anchor + offset * step)) for offset in offsets]
+        else:
+            times = [anchor]
+            if text.end_seconds > anchor + frame_settings.lag_seconds:
+                window_start = max(0.0, anchor - frame_settings.lead_seconds)
+                latest = (
+                    window_start + frame_settings.max_window_seconds - frame_settings.lag_seconds
+                )
+                times.append(max(anchor, min(text.end_seconds, latest, duration)))
+        samples.append(list(dict.fromkeys(times)))
+
+    selected = [[times[0]] for times in samples]
+    remaining = frame_settings.max_frames - len(candidates)
+    for depth in range(1, max(map(len, samples), default=0)):
+        for times, chosen in zip(samples, selected, strict=True):
+            if remaining > 0 and len(times) > depth:
+                chosen.append(times[depth])
+                remaining -= 1
+
+    cues = []
+    for candidate, times in zip(candidates, selected, strict=True):
+        ordered = sorted(times)
+        cues.append(
+            TargetedFrameCue(
+                evidence_id=candidate.cue_refs[0].evidence_id,
+                candidate_id=candidate.candidate_id,
+                start_seconds=ordered[0],
+                end_seconds=ordered[-1],
+                interior_samples=ordered[1:-1],
+                name_lookup=candidate.gap_kind == "name",
+            )
+        )
+    return cues
 
 
 async def reinterpret_bundle(
@@ -118,7 +178,7 @@ async def extract_bundle(
     validated, attempt = await adapter.request_targeted_draft(
         manifest.bundle, frame_root=run, profile=profile
     )
-    candidates = validated.gap_candidates
+    candidates = validated.gap_candidates[: min(frame_settings.max_cues, frame_settings.max_frames)]
     if candidates:
         manifest = record_analysis_metadata(
             run,
@@ -136,8 +196,9 @@ async def extract_bundle(
             rejected_candidate_count=validated.rejected_candidate_count,
         )
     else:
-        captured_frames: list[FrameEvidence] = []
-        mappings = []
+        submitted_frames: list[FrameEvidence] = []
+        submitted_mappings: list[TargetedFrameMapping] = []
+        ocr_record = None
         lookup_status: VisualLookupStatus = "failed"
         failure_reason: str | None = None
         visual_output: SavedRecommendationReply | None = None
@@ -146,33 +207,9 @@ async def extract_bundle(
             text_by_id = {
                 item.id: item for item in manifest.bundle.evidence if isinstance(item, TextEvidence)
             }
-            cues = []
-            extra_frames = max(0, frame_settings.max_frames - len(candidates))
-            for candidate in candidates:
-                ref = candidate.cue_refs[0]
-                text = text_by_id.get(ref.evidence_id)
-                if text is None:
-                    raise InterpretationError(
-                        "A validated visual candidate lost its timed text cue."
-                    )
-                start = ref.timestamp_seconds
-                end = start
-                # A passage can show the referenced detail after the model's estimated time.
-                if extra_frames and text.end_seconds > start + frame_settings.lag_seconds:
-                    window_start = max(0.0, start - frame_settings.lead_seconds)
-                    sample_span = frame_settings.max_window_seconds - frame_settings.lag_seconds
-                    latest_target = window_start + sample_span
-                    end = max(start, min(text.end_seconds, latest_target, video.duration_seconds))
-                    if end > start:
-                        extra_frames -= 1
-                cues.append(
-                    TargetedFrameCue(
-                        evidence_id=ref.evidence_id,
-                        candidate_id=candidate.candidate_id,
-                        start_seconds=start,
-                        end_seconds=end,
-                    )
-                )
+            cues = _targeted_frame_cues(
+                candidates, text_by_id, frame_settings, video.duration_seconds
+            )
             capture = capture_targeted_frames(
                 video,
                 run,
@@ -182,18 +219,83 @@ async def extract_bundle(
             )
             if not capture.evidence:
                 raise MediaStageError("frames", "Targeted capture produced no frames.")
-            updated_manifest = append_targeted_frames(run, capture.evidence)
-            captured_frames = capture.evidence
-            mappings = capture.mappings
+            name_candidates = [item for item in candidates if item.gap_kind == "name"]
+            local_ocr = (
+                recognize_frame_text(capture.evidence, run)
+                if name_candidates
+                else LocalOcrResult(status="completed")
+            )
+            selection_frames = list(capture.evidence)
+            selection_mappings = list(capture.mappings)
+            selection_text = dict(local_ocr.text_by_frame)
+            selection_ocr = local_ocr
+            if name_candidates and local_ocr.status == "completed":
+                try:
+                    label_scan = capture_label_scan(
+                        video, run, tools=tools, settings=frame_settings
+                    )
+                except MediaStageError as error:
+                    selection_ocr = LocalOcrResult(
+                        status="failed",
+                        text_by_frame=selection_text,
+                        failure_reason=str(error),
+                    )
+                else:
+                    scan_ocr = recognize_frame_text(label_scan.evidence, run)
+                    if scan_ocr.status == "completed":
+                        matches = match_scanned_name_frames(
+                            label_scan.evidence, name_candidates, scan_ocr
+                        )
+                        scan_mappings = [
+                            TargetedFrameMapping(
+                                frame_id=frame.id,
+                                cue_id=LABEL_SCAN_CUE_ID,
+                                candidate_id=candidate.candidate_id,
+                                requested_timestamp_seconds=frame.timestamp_seconds,
+                                actual_timestamp_seconds=frame.timestamp_seconds,
+                                window_start_seconds=0.0,
+                                window_end_seconds=video.duration_seconds,
+                            )
+                            for candidate in name_candidates
+                            if (frame := matches.get(candidate.candidate_id)) is not None
+                        ]
+                        selected_scan_frames = list(matches.values())
+                        selection_frames.extend(selected_scan_frames)
+                        selection_mappings.extend(scan_mappings)
+                        selection_text.update(
+                            {
+                                frame_id: scan_ocr.text_by_frame[frame_id]
+                                for frame_id in (item.id for item in selected_scan_frames)
+                                if frame_id in scan_ocr.text_by_frame
+                            }
+                        )
+                    selection_ocr = LocalOcrResult(
+                        status=scan_ocr.status,
+                        text_by_frame=selection_text,
+                        failure_reason=scan_ocr.failure_reason,
+                    )
+            frame_selection = select_named_frames(
+                selection_frames,
+                selection_mappings,
+                candidates,
+                selection_ocr,
+            )
+            submitted_frames = frame_selection.frames
+            submitted_mappings = frame_selection.mappings
+            ocr_record = frame_selection.record
+            if not submitted_frames:
+                raise MediaStageError("frames", "Targeted selection produced no frames.")
+            updated_manifest = append_targeted_frames(run, submitted_frames)
             visual_output = await adapter.request_targeted_visual_result(
                 updated_manifest.bundle,
                 validated.draft,
                 candidates,
-                captured_frames,
-                mappings,
+                submitted_frames,
+                submitted_mappings,
                 frame_root=run,
                 profile=profile,
                 rejected_candidate_count=validated.rejected_candidate_count,
+                ocr_record=ocr_record,
             )
             lookup = TargetedLookupRecord.model_validate_json(
                 (visual_output.attempt_directory / "targeted-lookup.json").read_text(
@@ -220,8 +322,9 @@ async def extract_bundle(
                 attempt,
                 status=lookup_status,
                 rejected_candidate_count=validated.rejected_candidate_count,
-                frames=captured_frames,
-                mappings=mappings,
+                frames=submitted_frames,
+                mappings=submitted_mappings,
+                ocr_record=ocr_record,
                 failure_reason=failure_reason,
             )
         else:
@@ -232,8 +335,9 @@ async def extract_bundle(
                 attempt,
                 status=lookup_status,
                 rejected_candidate_count=validated.rejected_candidate_count,
-                frames=captured_frames,
-                mappings=mappings,
+                frames=submitted_frames,
+                mappings=submitted_mappings,
+                ocr_record=ocr_record,
             )
             output = visual_output
 
