@@ -11,6 +11,7 @@ from reels_to_text.frames import (
     FrameSamplingSettings,
     TargetedFrameCue,
     TargetedFrameSettings,
+    capture_label_scan,
     capture_targeted_frames,
     sample_frames,
 )
@@ -110,6 +111,46 @@ def test_targeted_capture_uses_actual_frames_near_the_cue(fake_sampling):
     assert "eq(n\\,2)" in arguments[arguments.index("-vf") + 1]
 
 
+def test_targeted_name_capture_samples_nine_frames_across_eight_seconds(fake_sampling):
+    video, output, _ = fake_sampling(timeline(*range(12)))
+    result = capture_targeted_frames(
+        video,
+        output,
+        [
+            TargetedFrameCue(
+                evidence_id="speech-001",
+                candidate_id="name-001",
+                start_seconds=0,
+                end_seconds=8,
+                interior_samples=list(range(1, 8)),
+                name_lookup=True,
+            )
+        ],
+    )
+    assert [frame.timestamp_seconds for frame in result.evidence] == list(range(9))
+    assert len(result.mappings) == 9
+
+
+def test_targeted_cue_rejects_interior_samples_outside_its_window():
+    with pytest.raises(ValueError, match="inside their cue"):
+        TargetedFrameCue(
+            evidence_id="speech-001",
+            start_seconds=1,
+            end_seconds=2,
+            interior_samples=[3],
+        )
+
+
+def test_label_scan_samples_whole_timeline_with_a_120_frame_cap(fake_sampling):
+    video, output, _ = fake_sampling(timeline(*range(180)))
+    result = capture_label_scan(video, output)
+    assert len(result.evidence) == 120
+    assert result.evidence[0].timestamp_seconds == 0
+    assert result.evidence[-1].timestamp_seconds == 179
+    assert all(mapping.cue_id == "label-scan" for mapping in result.mappings)
+    assert all(mapping.candidate_id is None for mapping in result.mappings)
+
+
 def test_targeted_capture_maps_frames_to_distinct_gap_candidates(fake_sampling):
     video, output, runner = fake_sampling(timeline(0, 1, 2))
     result = capture_targeted_frames(
@@ -180,7 +221,7 @@ def test_targeted_capture_enforces_cue_and_frame_caps(fake_sampling):
         TargetedFrameCue(
             evidence_id=f"speech-{index}", start_seconds=float(index), end_seconds=float(index)
         )
-        for index in range(5)
+        for index in range(9)
     ]
     with pytest.raises(MediaStageError, match="cue count"):
         capture_targeted_frames(video, output, too_many_cues)
@@ -202,8 +243,10 @@ def test_targeted_capture_enforces_cue_and_frame_caps(fake_sampling):
         {"lead_seconds": 2},
         {"lag_seconds": 2},
         {"max_window_seconds": 6},
-        {"max_cues": 5},
-        {"max_frames": 9},
+        {"name_window_seconds": 9},
+        {"max_cues": 9},
+        {"max_frames": 73},
+        {"label_scan_interval_seconds": 0.1},
         {"max_edge": 1281},
         {"deadline_seconds": 121},
     ],

@@ -33,6 +33,12 @@ Only an actionable missing detail with a valid timed text cue SHALL qualify for 
 - **AND** it adds Exit A only if a relevant selected frame shows a readable Exit A sign
 - **AND** it reports the limited scope without claiming a review of the entire video
 
+#### Scenario: Cafe name appears only on screen
+- **WHEN** a recommendation is unnamed, has a valid timed speech/subtitle citation, and local OCR finds a likely visible name
+- **THEN** the OCR result selects a frame for visual confirmation but is not itself treated as evidence
+- **AND** the recommendation receives a name only when the selected frame confirms it
+- **AND** the confirmed name cites that frame
+
 #### Scenario: Text already answers the question
 - **WHEN** retained text answers the actionable question or no timed cue supports a specific lookup
 - **THEN** the system does not search frames for that question

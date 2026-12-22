@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from reels_to_text.interpretation import (
+    TARGETED_MISSING_NAME_NOTE,
     ContactSheet,
     InterpretationRequest,
     Interpreter,
@@ -214,6 +215,116 @@ def test_targeted_gap_validation_requires_specific_question_and_timed_text_cue(b
     already_answered = validate_targeted_response(json.dumps(response), bundle)
     assert already_answered.gap_candidates == []
     assert already_answered.rejected_candidate_count == 1
+
+
+def test_targeted_validation_schedules_name_lookup_for_unnamed_timed_recommendation(
+    bundle_payload,
+):
+    bundle_payload["schema_version"] = 2
+    bundle_payload["evidence"][0]["text"] = "Cafe on this street"
+    bundle = EvidenceBundle.model_validate(bundle_payload)
+    validated = validate_targeted_response(
+        json.dumps(
+            {
+                "draft": {
+                    "schema_version": 2,
+                    "recommendations": [
+                        {
+                            "name": None,
+                            "category": "food",
+                            "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
+                            "evidence_refs": [
+                                {"evidence_id": "speech-1", "timestamp_seconds": 2.0}
+                            ],
+                            "uncertainty_notes": [
+                                "\u05d4\u05e9\u05dd \u05dc\u05d0 \u05d1\u05e8\u05d5\u05e8."
+                            ],
+                        }
+                    ],
+                },
+                "gap_candidates": [],
+            }
+        ),
+        bundle,
+    )
+    assert len(validated.gap_candidates) == 1
+    candidate = validated.gap_candidates[0]
+    assert candidate.gap_kind == "name"
+    assert candidate.recommendation_index == 1
+    assert candidate.cue_refs[0].evidence_id == "speech-1"
+    assert TARGETED_MISSING_NAME_NOTE in validated.draft.recommendations[0].uncertainty_notes
+
+
+def test_targeted_name_resolution_requires_its_selected_frame(bundle_payload):
+    bundle_payload["schema_version"] = 2
+    bundle_payload["evidence"].append(
+        {
+            "kind": "frame",
+            "id": "label-frame",
+            "timestamp_seconds": 3.0,
+            "path": r"label-scan-frames\frame-001.jpg",
+        }
+    )
+    bundle = EvidenceBundle.model_validate(bundle_payload)
+    draft = ExtractionResult.model_validate(
+        {
+            "schema_version": 2,
+            "recommendations": [
+                {
+                    "name": None,
+                    "category": "food",
+                    "description_he": "\u05de\u05d5\u05de\u05dc\u05e5",
+                    "evidence_refs": [{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+                    "uncertainty_notes": [TARGETED_MISSING_NAME_NOTE],
+                }
+            ],
+        }
+    )
+    from reels_to_text.interpretation import TargetedVisualGap
+
+    candidate = TargetedVisualGap(
+        candidate_id="name-001",
+        subject_hint="this direction",
+        recommendation_index=1,
+        missing_detail_label_he="\u05e9\u05dd \u05d4\u05de\u05e7\u05d5\u05dd",
+        question="What exact name is clearly shown for this recommendation?",
+        cue_refs=[{"evidence_id": "speech-1", "timestamp_seconds": 2.0}],
+        gap_kind="name",
+    )
+    response = json.dumps(
+        {
+            "resolutions": [
+                {
+                    "candidate_id": "name-001",
+                    "answer_he": "Cafe Kafe",
+                    "evidence_refs": [{"evidence_id": "label-frame", "timestamp_seconds": 3.0}],
+                }
+            ]
+        }
+    )
+    with pytest.raises(ResultValidationError, match="another cue"):
+        validate_targeted_resolutions(
+            response,
+            draft,
+            [candidate],
+            bundle,
+            [bundle.evidence[-1]],
+            frame_ids_by_candidate={"name-001": ["other-frame"]},
+        )
+
+    result, matched = validate_targeted_resolutions(
+        response,
+        draft,
+        [candidate],
+        bundle,
+        [bundle.evidence[-1]],
+        frame_ids_by_candidate={"name-001": ["label-frame"]},
+    )
+    recommendation = result.recommendations[0]
+    assert matched
+    assert recommendation.name == "Cafe Kafe"
+    assert TARGETED_MISSING_NAME_NOTE not in recommendation.uncertainty_notes
+    assert any(ref.evidence_id == "label-frame" for ref in recommendation.evidence_refs)
 
 
 def test_targeted_visual_resolution_merges_only_frame_supported_answers(bundle_payload):

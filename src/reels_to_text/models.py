@@ -23,6 +23,13 @@ EvidenceScope = Literal["targeted", "text-only", "multimodal", "text-supported"]
 VisualLookupStatus = Literal[
     "not_applicable", "not_searched", "in_progress", "match", "no_match", "failed", "limited"
 ]
+TARGETED_CUE_LIMIT = 8
+TARGETED_DETAIL_LIMIT = 4
+TARGETED_SAMPLES_PER_NAME = 9
+TARGETED_WINDOW_CAPTURE_LIMIT = TARGETED_CUE_LIMIT * TARGETED_SAMPLES_PER_NAME
+TARGETED_LABEL_SCAN_LIMIT = 120
+TARGETED_CAPTURE_LIMIT = TARGETED_WINDOW_CAPTURE_LIMIT + TARGETED_LABEL_SCAN_LIMIT
+TARGETED_FRAME_LIMIT = 40
 
 
 def _check_description_text(value: str) -> str:
