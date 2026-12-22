@@ -87,6 +87,32 @@ def test_no_visual_evidence_requires_no_images(tmp_path):
     )
 
 
+def test_targeted_name_lookup_gives_portrait_frames_more_tile_area(tmp_path):
+    frames = []
+    for index in range(3):
+        relative = f"portrait-{index}.png"
+        Image.new("RGB", (720, 1280), "green").save(tmp_path / relative)
+        frames.append(
+            FrameEvidence(
+                id=f"portrait-{index}",
+                kind="frame",
+                timestamp_seconds=index,
+                path=relative,
+            )
+        )
+    limits = ImageLimits(max_images=1, max_bytes_per_image=3_145_728)
+    (standard,) = build_contact_sheets(frames, tmp_path, limits)
+    (prioritized,) = build_contact_sheets(frames, tmp_path, limits, prioritize_text=True)
+
+    assert prioritized.frame_refs == standard.frame_refs
+    with (
+        Image.open(io.BytesIO(prioritized.content)) as large,
+        Image.open(io.BytesIO(standard.content)) as small,
+    ):
+        assert large.width < small.width
+        assert large.height > small.height
+
+
 def test_each_tile_label_identifies_its_original_frame_and_time(selected_frames, monkeypatch):
     from PIL import ImageDraw
 

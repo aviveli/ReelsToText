@@ -126,7 +126,7 @@ def test_stopping_active_collection_joins_entire_owned_tree_without_partial_publ
                     if pending.done():
                         await pending
                     try:
-                        pids = json.loads(marker.read_text())
+                        pids = json.loads(marker.read_text(encoding="utf-8"))
                         break
                     except (FileNotFoundError, PermissionError):
                         await asyncio.sleep(0.01)
@@ -323,7 +323,9 @@ def test_committed_hebrew_reply_survives_late_controller_errors_and_cleanup_runs
     unlink = Path.unlink
 
     def track(path, *args, **kwargs):
-        record = json.loads(next((root / "attempts").glob("*/attempt.json")).read_text())
+        record = json.loads(
+            next((root / "attempts").glob("*/attempt.json")).read_text(encoding="utf-8")
+        )
         assert record["status"] == "succeeded"
         unlinked.append(path)
         return unlink(path, *args, **kwargs)
@@ -386,7 +388,9 @@ def test_uncommitted_controller_or_interpreter_output_never_becomes_success(
         assert (root / "temporary-media" / "audio.wav").exists()
         assert (root / Path(*STAGED_VIDEO.split("/"))).exists()
         attempt = next((root / "attempts").iterdir())
-        assert json.loads((attempt / "attempt.json").read_text())["status"] == "failed"
+        assert (
+            json.loads((attempt / "attempt.json").read_text(encoding="utf-8"))["status"] == "failed"
+        )
         assert len(state.calls) == 1
 
 
@@ -438,7 +442,10 @@ def test_cleanup_lock_and_checkpoint_errors_do_not_erase_or_repeat_saved_success
     if not checkpoint_fails:
         assert load_agent_state(root).cleanup_errors == output.cleanup_errors
     assert (
-        json.loads((output.attempt_directory / "attempt.json").read_text())["status"] == "succeeded"
+        json.loads((output.attempt_directory / "attempt.json").read_text(encoding="utf-8"))[
+            "status"
+        ]
+        == "succeeded"
     )
 
 
@@ -458,12 +465,12 @@ def test_failed_agent_interpretation_recovers_through_ordinary_reinterpretation_
     retained = {path: path.read_bytes() for path in previous.iterdir()}
     sidecar = root / "agent-run.json"
     if version == 1:
-        data = json.loads(sidecar.read_text())
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
         data["sidecar_version"] = 1
         del data["configuration"]["zakira"]
         for field in ("visual_frames", "cleanup_errors", "operational_errors"):
             del data[field]
-        sidecar.write_text(json.dumps(data))
+        sidecar.write_text(json.dumps(data), encoding="utf-8")
     sidecar_before = sidecar.read_bytes()
     assert (root / "temporary-media" / "audio.wav").exists()
     state.raw = valid
@@ -540,7 +547,7 @@ def test_nested_interpretation_deadline_joins_interpreter_without_retry_or_media
     root = collection.preflight.run_directory
     assert (root / "temporary-media" / "audio.wav").exists()
     attempt = next((root / "attempts").iterdir())
-    assert json.loads((attempt / "attempt.json").read_text())["status"] == "failed"
+    assert json.loads((attempt / "attempt.json").read_text(encoding="utf-8"))["status"] == "failed"
     assert not (attempt / "result.json").exists()
 
 
@@ -633,7 +640,7 @@ def test_malformed_or_mismatched_agent_recovery_metadata_fails_before_interpreta
     with pytest.raises(AgentError):
         asyncio.run(run_controller(collection.dispatcher))
     path = root / "agent-run.json"
-    data = json.loads(path.read_text())
+    data = json.loads(path.read_text(encoding="utf-8"))
     if damage == "json":
         path.write_text("{")
     elif damage == "hardlink":
@@ -663,7 +670,7 @@ def test_malformed_or_mismatched_agent_recovery_metadata_fails_before_interpreta
             data["owned_media"][0]["path"] = (
                 "../source.mp4" if damage == "escape" else "temporary-media/provenance.json"
             )
-        path.write_text(json.dumps(data))
+        path.write_text(json.dumps(data), encoding="utf-8")
     before_calls = len(state.calls)
     with pytest.raises(MediaStageError):
         asyncio.run(

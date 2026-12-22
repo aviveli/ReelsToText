@@ -384,18 +384,8 @@ def select_named_frames(
         own = frames_by_candidate.get(candidate_id, [])
         if candidate.gap_kind != "name":
             selected_by_candidate[candidate_id] = own
-            continue
-        if candidate_id in selected_by_candidate:
-            continue
-        fallback_ids.append(candidate_id)
-        positive = [frame_id for frame_id in own if frame_id in labels and not is_claimed(frame_id)]
-        if positive:
-            selected_by_candidate[candidate_id] = [
-                min(positive, key=lambda frame_id: (distance(candidate_id, frame_id), frame_id))
-            ]
-            claimed_frames.add(selected_by_candidate[candidate_id][0])
-            claimed_labels.append(labels[selected_by_candidate[candidate_id][0]])
-        else:
+        elif candidate_id not in selected_by_candidate:
+            fallback_ids.append(candidate_id)
             selected_by_candidate[candidate_id] = [
                 frame_id for frame_id in own if not is_claimed(frame_id)
             ]

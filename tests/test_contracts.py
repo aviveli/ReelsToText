@@ -800,7 +800,9 @@ def test_description_only_interpretation_input(
 
     class FakeInterpreter:
         async def interpret(self, supplied: InterpretationRequest) -> str:
-            assert supplied.model_dump()["descriptions"] == [description_input]
+            assert supplied.model_dump()["descriptions"] == [
+                {**description_input, "origin": "user_supplied"}
+            ]
             assert "source" not in supplied.model_dump()["descriptions"][0]
             return json.dumps(v2_result_payload)
 

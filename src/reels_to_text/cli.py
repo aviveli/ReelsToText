@@ -17,14 +17,30 @@ from reels_to_text.bundles import collect_evidence, load_manifest
 from reels_to_text.copilot_adapter import DEFAULT_COPILOT_MODEL, CopilotSettings
 from reels_to_text.descriptions import collect_description
 from reels_to_text.extraction import extract_bundle, reinterpret_bundle, resolve_reinterpret_scope
+from reels_to_text.final_reply import FINAL_REPLY_FILENAME, FINAL_REPLY_HTML_FILENAME
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.interpretation import EvidenceScope, InterpretationError
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
-from reels_to_text.models import TARGETED_FRAME_LIMIT, FrameEvidence, PostDescriptionEvidence
+from reels_to_text.models import (
+    TARGETED_FRAME_LIMIT,
+    DescriptionOrigin,
+    FrameEvidence,
+    PostDescriptionEvidence,
+)
 from reels_to_text.profiles import ExtractionProfile, load_profile
+from reels_to_text.soclip import (
+    download_social_video,
+    parse_social_video_url,
+    resolve_social_video_url,
+)
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
 from reels_to_text.zakira import ZakiraSettings
+
+_DEFAULT_OUTPUT = Path(".tools") / "runs"
+_DEFAULT_COPILOT_HOME = Path(".tools") / "copilot-home"
+_DEFAULT_SPEECH_MODEL = Path(".tools") / "speech-models" / "ivrit-turbo"
+_PORTABLE_FFMPEG_BIN = Path(".tools") / "ffmpeg" / "ffmpeg-9.0.2-essentials_build" / "bin"
 
 
 def _positive_timeout(value: str) -> float:
@@ -94,6 +110,8 @@ def _extract_run(
     profile: ExtractionProfile,
     evidence_scope: EvidenceScope,
     tools: MediaTools,
+    *,
+    downloaded_platform: str | None = None,
 ) -> int:
     visual_disclosure = {
         "targeted": (
@@ -105,10 +123,16 @@ def _extract_run(
             "Full multimodal scope can send contact sheets of up to 40 selected frames."
         ),
     }[evidence_scope]
+    source_disclosure = (
+        f"The input {downloaded_platform} URL was sent to SoClip for download; "
+        "other source URLs and links are not fetched."
+        if downloaded_platform is not None
+        else "Source URLs and links are not fetched."
+    )
     print(
         f"Remote interpretation: scope={evidence_scope}. Selected speech, subtitles, and any "
         "supplied post descriptions can be sent to Copilot and consume provider usage. "
-        f"{visual_disclosure} Source URLs and links are not fetched.",
+        f"{visual_disclosure} {source_disclosure}",
         file=sys.stderr,
         flush=True,
     )
@@ -146,7 +170,11 @@ def _report_saved_reply(
     limitations: Sequence[str] = ("Sampling/resizing may hide brief or small text.",),
 ) -> int:
     print(output.reply_he)
-    print(f"Result and reply saved at {output.attempt_directory}.", file=sys.stderr)
+    print(
+        f"Result and replies saved at {output.attempt_directory} "
+        f"({FINAL_REPLY_FILENAME}, {FINAL_REPLY_HTML_FILENAME}).",
+        file=sys.stderr,
+    )
     for limitation in limitations:
         print(limitation, file=sys.stderr)
     if output.cleanup_errors:
@@ -328,7 +356,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         "collect-evidence", help="Collect and retain local evidence without interpretation."
     )
     extract = commands.add_parser(
-        "extract", help="Collect local evidence, then send it to Copilot for a saved Hebrew reply."
+        "extract",
+        help="Process a local video or supported public video URL for a saved Hebrew reply.",
+        description=(
+            "Process a local video directly, or download a public Instagram, TikTok, or "
+            "Facebook video via SoClip before extraction."
+        ),
+    )
+    extract.add_argument(
+        "video",
+        metavar="PATH_OR_URL",
+        help=(
+            "Local video path, or a supported public HTTPS Instagram, TikTok, or Facebook "
+            "video URL."
+        ),
     )
     agent = commands.add_parser(
         "agent-extract", help="Opt into bounded agent-led extraction of a local video."
@@ -353,7 +394,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     for command in (extract, reinterpret, agent):
         command.add_argument(
-            "--copilot-home", type=Path, required=True, help="Existing authenticated Copilot home."
+            "--copilot-home",
+            type=Path,
+            required=command is not extract,
+            default=_DEFAULT_COPILOT_HOME if command is extract else None,
+            help="Existing authenticated Copilot home."
+            + (" Default: %(default)s." if command is extract else ""),
         )
         command.add_argument("--copilot-model", default=DEFAULT_COPILOT_MODEL)
         command.add_argument(
@@ -379,15 +425,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     inspect.add_argument("run_directory", type=Path)
     inspect.add_argument("--json", action="store_true", help="Print the retained manifest.")
-    for command in (probe, frames, speech, subtitles, description, collect, extract, agent):
+    portable_ffmpeg = _PORTABLE_FFMPEG_BIN / "ffmpeg.exe"
+    portable_ffprobe = _PORTABLE_FFMPEG_BIN / "ffprobe.exe"
+    has_portable_pair = portable_ffmpeg.is_file() and portable_ffprobe.is_file()
+    for command in (probe, frames, speech, subtitles, description, collect, agent):
         command.add_argument("video", type=Path)
-        command.add_argument("--ffmpeg", type=Path, default="ffmpeg")
-        command.add_argument("--ffprobe", type=Path, default="ffprobe")
+    for command in (probe, frames, speech, subtitles, description, collect, extract, agent):
+        use_portable = command is extract and has_portable_pair
+        command.add_argument(
+            "--ffmpeg", type=Path, default=portable_ffmpeg if use_portable else "ffmpeg"
+        )
+        command.add_argument(
+            "--ffprobe", type=Path, default=portable_ffprobe if use_portable else "ffprobe"
+        )
         command.add_argument(
             "--media-timeout", type=_positive_timeout, default=120, metavar="SECONDS"
         )
     for command in (frames, collect, extract, agent):
-        command.add_argument("--output", type=Path, required=True, help="Parent of new output.")
+        command.add_argument(
+            "--output",
+            type=Path,
+            required=command is not extract,
+            default=_DEFAULT_OUTPUT if command is extract else None,
+            help="Parent of new output." + (" Default: %(default)s." if command is extract else ""),
+        )
         command.add_argument("--max-frames", type=int, default=40)
         command.add_argument("--max-edge", type=int, default=1280, metavar="PIXELS")
     for command in (frames, collect, extract):
@@ -408,7 +469,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     speech.add_argument("--output", type=Path, required=True, help="Parent of new temporary-media.")
     for command in (speech, collect, extract, agent):
         command.add_argument(
-            "--model", required=True, help="Downloaded multilingual model directory."
+            "--model",
+            required=command is not extract,
+            default=str(_DEFAULT_SPEECH_MODEL) if command is extract else None,
+            help="Downloaded multilingual model directory."
+            + (" Default: %(default)s." if command is extract else ""),
         )
         command.add_argument(
             "--language", help="Language code (e.g. he or en); omit for detection."
@@ -439,6 +504,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     description.add_argument("--json", action="store_true", help="Print stage data as UTF-8 JSON.")
     args = parser.parse_args(argv)
+    social_link = None
+    if args.command == "extract":
+        if "://" in args.video:
+            try:
+                social_link = parse_social_video_url(args.video)
+            except ValueError as error:
+                parser.error(str(error))
+            if args.source_url is not None:
+                parser.error("URL input supplies its own provenance; omit --source-url.")
+            args.source_url = social_link.url
+        else:
+            args.video = Path(args.video)
     if args.command == "extract" and args.evidence_scope is None:
         args.evidence_scope = "targeted"
     if args.command == "extract" and args.frame_mode is None:
@@ -497,6 +574,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "reinterpret":
         assert copilot_settings is not None and profile is not None
         return _interpret_run(args.run_directory, copilot_settings, profile, args.evidence_scope)
+    downloaded_platform = None
+    description_origin: DescriptionOrigin = "user_supplied"
+    if social_link is not None:
+        print(
+            f"Remote download: resolving the supplied public {social_link.platform} link and "
+            "sending its direct video URL to SoClip. This request can consume provider usage.",
+            file=sys.stderr,
+            flush=True,
+        )
+        try:
+            resolved_url = resolve_social_video_url(social_link.url)
+            args.source_url = resolved_url
+            args.video, provider_description = download_social_video(
+                resolved_url,
+                args.output,
+                use_provider_description=args.description_file is None,
+            )
+        except (MediaStageError, OSError) as error:
+            print(f"Media acquisition failed: {error}", file=sys.stderr)
+            return 1
+        downloaded_platform = social_link.platform
+        if provider_description is not None:
+            args.description_file = provider_description
+            description_origin = "soclip"
     if args.command == "inspect-bundle":
         try:
             manifest = load_manifest(args.run_directory)
@@ -514,7 +615,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if isinstance(item, FrameEvidence):
                     print(f"{item.id}: {item.timestamp_seconds:.6f}s; {item.path}")
                 elif isinstance(item, PostDescriptionEvidence):
-                    print(f"{item.id}: untimed user-supplied description (not live-post verified).")
+                    origin = (
+                        "SoClip-provided post title"
+                        if item.origin == "soclip"
+                        else "user-supplied description"
+                    )
+                    print(f"{item.id}: untimed {origin} (not live-post verified).")
                     print(item.text)
                 else:
                     print(
@@ -594,6 +700,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     tools=tools,
                     supplied_subtitles=args.subtitles,
                     description_file=args.description_file,
+                    description_origin=description_origin,
                     source_url=args.source_url,
                     request_subtitle_lookup=args.lookup_subtitles,
                     frame_mode=args.frame_mode,
@@ -627,6 +734,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         profile,
                         args.evidence_scope,
                         tools,
+                        downloaded_platform=downloaded_platform,
                     )
                 print(f"Evidence bundle saved at {run}.")
                 print(

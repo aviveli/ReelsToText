@@ -20,6 +20,7 @@ Duration = Annotated[float, Field(gt=0, le=180, allow_inf_nan=False)]
 SchemaVersion = Annotated[int, Field(ge=1, le=2)]
 ResultSchemaVersion = Annotated[int, Field(ge=1, le=3)]
 EvidenceScope = Literal["targeted", "text-only", "multimodal", "text-supported"]
+DescriptionOrigin = Literal["user_supplied", "soclip"]
 VisualLookupStatus = Literal[
     "not_applicable", "not_searched", "in_progress", "match", "no_match", "failed", "limited"
 ]
@@ -85,6 +86,7 @@ class PostDescriptionEvidence(Contract):
     kind: Literal["post_description"]
     text: DescriptionText
     source: SourceIdentity
+    origin: DescriptionOrigin = "user_supplied"
 
 
 Evidence = Annotated[
@@ -149,6 +151,24 @@ class Recommendation(Contract):
     evidence_refs: References
     details: list[RecommendationDetail] = Field(default_factory=list)
     uncertainty_notes: list[Text] = Field(default_factory=list)
+    reader_icon: (
+        Literal[
+            "waterfall",
+            "mountain",
+            "nature",
+            "old_town",
+            "nightlife",
+            "water_park",
+            "soup",
+            "food",
+            "coffee",
+            "shopping",
+            "hotel",
+            "transport",
+            "landmark",
+        ]
+        | None
+    ) = None
 
     @model_validator(mode="after")
     def check_unnamed_uncertainty(self) -> Self:
@@ -157,12 +177,18 @@ class Recommendation(Contract):
         return self
 
 
+class BilingualName(Contract):
+    hebrew: Text
+    english: Text
+
+
 class ExtractionResult(Contract):
     schema_version: ResultSchemaVersion
     recommendations: list[Recommendation]
     summary_he: Text | None = None
     summary_evidence_refs: References | None = None
     cautions: list[RecommendationCaution] = Field(default_factory=list)
+    bilingual_names: list[BilingualName] = Field(default_factory=list)
 
     def iter_references(self) -> Iterator[Citation]:
         if self.summary_evidence_refs is not None:

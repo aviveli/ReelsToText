@@ -252,6 +252,27 @@ def test_inspection_failure_is_nonzero(tmp_path, capsys):
     assert "failed at storage" in output.err
 
 
+def test_inspection_identifies_provider_supplied_post_title(collected, tmp_path, capsys):
+    bundle, frames, _ = collected
+    description = next(item for item in bundle.evidence if item.kind == "post_description")
+    provider_description = description.model_copy(update={"origin": "soclip"})
+    bundle = bundle.model_copy(
+        update={
+            "evidence": [
+                provider_description if item.id == description.id else item
+                for item in bundle.evidence
+            ]
+        }
+    )
+    run = save_bundle(bundle, tmp_path / "runs", frame_root=frames)
+
+    assert main(["inspect-bundle", str(run)]) == 0
+    output = capsys.readouterr().out
+    assert "untimed SoClip-provided post title" in output
+    assert "untimed user-supplied description" not in output
+    assert description.text in output
+
+
 def test_failed_collection_keeps_diagnostic_workspace_without_success(
     collected, tmp_path, monkeypatch
 ):

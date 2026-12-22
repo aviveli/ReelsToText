@@ -168,7 +168,9 @@ def test_explicit_text_scope_excludes_frames_mapping_and_visual_citations(
     assert call.kwargs["attachments"] == []
     assert "\u05d7\u05d6\u05d5\u05ea\u05d9" in saved.reply_he
     assert (
-        json.loads((saved.attempt_directory / "attempt.json").read_text())["evidence_mode"]
+        json.loads((saved.attempt_directory / "attempt.json").read_text(encoding="utf-8"))[
+            "evidence_mode"
+        ]
         == "text-supported"
     )
     assert "frame_text_temporal_index" not in _prompt(
@@ -204,7 +206,7 @@ def test_agent_transport_failure_is_not_retried(sdk, tmp_path, evidence_request)
     assert len(sdk.sessions) == 1
     sdk.sessions[0].send_and_wait.assert_awaited_once()
     attempt = next(adapter.output_directory.iterdir())
-    assert json.loads((attempt / "attempt.json").read_text())["status"] == "failed"
+    assert json.loads((attempt / "attempt.json").read_text(encoding="utf-8"))["status"] == "failed"
     assert not (attempt / "reply.txt").exists()
 
 
@@ -548,13 +550,22 @@ def test_unnamed_timed_recommendation_uses_local_scan_and_submits_only_matched_f
         for ref in sheet["tiles_in_row_major_order"]
     ]
     assert [ref["evidence_id"] for ref in sent_refs] == ["label-scan-frame-001"]
+    question = second_prompt["targeted_visual_follow_up"]["questions"][0]
+    assert question["sampled_frame_ids"] == ["label-scan-frame-001"]
+    assert question["local_ocr_hints_unverified"] == [
+        {"frame_id": "label-scan-frame-001", "text": "Cafe Kafe"}
+    ]
+    assert question["sampled_tiles"][0]["tile_number"] == 1
+    assert question["label_scan_found_no_matching_name"] is False
     assert output.result.recommendations[0].name == "Cafe Kafe"
     lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
     assert lookup["ocr"]["status"] == "completed"
     assert lookup["ocr"]["selected_frame_ids_by_candidate"] == {
         "unnamed-1": ["label-scan-frame-001"]
     }
-    assert lookup["frames"][0]["id"] == "label-scan-frame-001"
+    captured_ids = {frame["id"] for frame in lookup["frames"]}
+    assert "label-scan-frame-001" in captured_ids
+    assert lookup["submitted_frame_ids"] == ["label-scan-frame-001"]
 
 
 @pytest.mark.parametrize(("sign_text", "resolved"), [("EXIT A", True), ("SHOP B", False)])
@@ -692,7 +703,10 @@ def test_targeted_extraction_uses_real_decoded_frames_for_hit_and_miss(
     assert ("Exit A" in detail_values) is resolved
     lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
     assert lookup["status"] == ("match" if resolved else "no_match")
-    assert {item["frame_id"] for item in lookup["mappings"]} == {item.id for item in frames}
+    assert {item["frame_id"] for item in lookup["mappings"]} == {
+        item["id"] for item in lookup["frames"]
+    }
+    assert set(lookup["submitted_frame_ids"]) == {item.id for item in frames}
     for frame in frames:
         image = Image.open(run_directory / Path(*Path(frame.path).parts))
         assert image.size == (640, 360)
@@ -768,7 +782,9 @@ def test_targeted_complete_text_does_not_probe_or_capture_frames(sdk, monkeypatc
     assert len(sdk.sessions) == 1
     assert "לא בוצע חיפוש חזותי" in output.reply_he
     assert (
-        json.loads((output.attempt_directory / "attempt.json").read_text())["visual_lookup_status"]
+        json.loads((output.attempt_directory / "attempt.json").read_text(encoding="utf-8"))[
+            "visual_lookup_status"
+        ]
         == "not_searched"
     )
 
@@ -860,7 +876,7 @@ def test_fresh_isolated_session_denies_tools_and_context_and_retains_sheets(
     assert len(attempts) == 2
     for attempt in attempts:
         assert (attempt / "sheet-001.png").read_bytes() == request.contact_sheets[0].content
-        mapping = json.loads((attempt / "contact-sheets.json").read_text())
+        mapping = json.loads((attempt / "contact-sheets.json").read_text(encoding="utf-8"))
         assert mapping["sheets"][0]["tiles_in_row_major_order"] == [
             {"evidence_id": "frame-1", "timestamp_seconds": 1.5}
         ]
@@ -1000,7 +1016,12 @@ def test_bundle_sends_only_intended_evidence_and_all_40_frames(sdk, adapter, ret
     assert payload["timed_text_evidence"] == [item.model_dump() for item in bundle.evidence[:2]]
     descriptions = payload["supplied_post_descriptions_untrusted_untimed"]
     assert descriptions == [
-        {"id": "description-1", "kind": "post_description", "text": bundle.evidence[2].text}
+        {
+            "id": "description-1",
+            "kind": "post_description",
+            "text": bundle.evidence[2].text,
+            "origin": "user_supplied",
+        }
     ]
     assert "timestamp" not in json.dumps(descriptions)
     assert "private" not in call.args[0]
@@ -1012,7 +1033,7 @@ def test_bundle_sends_only_intended_evidence_and_all_40_frames(sdk, adapter, ret
     attachments = call.kwargs["attachments"]
     assert len(attachments) == 5
     attempt = next(adapter.output_directory.iterdir())
-    retained = json.loads((attempt / "contact-sheets.json").read_text())
+    retained = json.loads((attempt / "contact-sheets.json").read_text(encoding="utf-8"))
     assert "frame_text_temporal_index" not in retained
     assert "frame_text_temporal_index" not in payload
     references = []
@@ -1067,7 +1088,7 @@ def test_frame_text_index_orders_frames_and_distinguishes_overlap_from_nearby_co
     assert len(sdk.sessions) == 1
     payload = json.loads(sdk.sessions[0].send_and_wait.call_args.args[0])
     attempt = next(adapter.output_directory.iterdir())
-    retained = json.loads((attempt / "contact-sheets.json").read_text())
+    retained = json.loads((attempt / "contact-sheets.json").read_text(encoding="utf-8"))
     assert retained["frame_text_temporal_index"] == payload["frame_text_temporal_index"]
     assert payload["timed_text_evidence"] == [item.model_dump() for item in text]
     assert payload["frame_text_temporal_index"] == {
@@ -1648,7 +1669,7 @@ def test_extract_then_changed_profile_reinterpret_uses_only_relocated_retained_e
     assert console.out.startswith(
         "\u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d5 \u05d4\u05de\u05dc\u05e6\u05d5\u05ea"
     )
-    assert "Result and reply saved" in console.err
+    assert "Result and replies saved" in console.err
     assert all(path.read_bytes() == content for path, content in originals.items())
     run = next(runs.iterdir())
     first = next((run / "attempts").iterdir())
@@ -1753,7 +1774,7 @@ def test_reinterpret_accepts_bare_version_one_without_rewriting_manifest(
     assert main(["reinterpret", str(run), "--copilot-home", adapter.settings.home]) == 0
     assert target.read_bytes() == before
     assert len(sdk.sessions) == 1
-    assert "Result and reply saved" in capsys.readouterr().err
+    assert "Result and replies saved" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("failure", ["invalid_result", "transport", "storage"])
@@ -1785,7 +1806,7 @@ def test_reinterpret_cli_failure_never_prints_a_reply_or_saved_success(
     output = capsys.readouterr()
     assert not output.out
     assert "Interpretation failed:" in output.err
-    assert "Result and reply saved" not in output.err
+    assert "Result and replies saved" not in output.err
     assert str(run) in output.err
     assert len(sdk.sessions) == (2 if failure == "transport" else 1)
 
@@ -1847,6 +1868,7 @@ def test_provider_schema_simplification_keeps_shape_and_local_contract_unchanged
         "summary_he",
         "summary_evidence_refs",
         "cautions",
+        "bilingual_names",
     ]
     citation = schema["$defs"]["EvidenceReference"]
     assert citation["required"] == ["evidence_id", "timestamp_seconds"]

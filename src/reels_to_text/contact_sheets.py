@@ -3,6 +3,7 @@
 import io
 import math
 import warnings
+from itertools import chain
 from pathlib import Path, PureWindowsPath
 
 from pydantic import Field
@@ -21,7 +22,11 @@ class ImageLimits(Contract):
 
 
 def build_contact_sheets(
-    frames: list[FrameEvidence], frame_root: Path, limits: ImageLimits
+    frames: list[FrameEvidence],
+    frame_root: Path,
+    limits: ImageLimits,
+    *,
+    prioritize_text: bool = False,
 ) -> list[ContactSheet]:
     """Represent every frame once; fail rather than drop frames or shrink indefinitely."""
     try:
@@ -37,21 +42,34 @@ def build_contact_sheets(
         raise PreparationError("Selected frame identifiers must be unique.")
     # Eight 640x480 cells per sheet at the observed five-image/40-frame boundary.
     per_sheet = math.ceil(len(frames) / min(len(frames), limits.max_images))
-    columns = min(3, math.ceil(math.sqrt(per_sheet)))
-    rows = math.ceil(per_sheet / columns)
-    cell_width, cell_height, label_height = 640, 480, 48
+    label_height = 48
     font = ImageFont.load_default(size=20)
     sheets: list[ContactSheet] = []
     try:
         root = frame_root.resolve(strict=True)
+
+        def load_frame(frame: FrameEvidence) -> Image.Image:
+            path = (root / Path(*PureWindowsPath(frame.path).parts)).resolve(strict=True)
+            if not path.is_relative_to(root) or not path.is_file():
+                raise PreparationError("A selected frame is outside its retained bundle.")
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", Image.DecompressionBombWarning)
+                with Image.open(path) as original:
+                    if original.format not in {"JPEG", "PNG"}:
+                        raise PreparationError("Selected frames must be JPEG or PNG images.")
+                    return original.convert("RGB")
+
         for offset in range(0, len(frames), per_sheet):
             group = frames[offset : offset + per_sheet]
+            images = (load_frame(frame) for frame in group)
+            first = next(images)
+            portrait = prioritize_text and first.height > first.width
+            cell_width, cell_height = (384, 728) if portrait else (640, 480)
+            columns = 4 if portrait and per_sheet > 6 else min(3, math.ceil(math.sqrt(per_sheet)))
+            rows = math.ceil(per_sheet / columns)
             canvas = Image.new("RGB", (columns * cell_width, rows * cell_height), "white")
             draw = ImageDraw.Draw(canvas)
-            for tile, frame in enumerate(group):
-                path = (root / Path(*PureWindowsPath(frame.path).parts)).resolve(strict=True)
-                if not path.is_relative_to(root) or not path.is_file():
-                    raise PreparationError("A selected frame is outside its retained bundle.")
+            for tile, (frame, image) in enumerate(zip(group, chain((first,), images), strict=True)):
                 label = f"{frame.id} | {frame.timestamp_seconds:.6f}s"
                 if not frame.id.isascii() or not frame.id.isprintable():
                     raise PreparationError("Contact-sheet frame labels must be printable ASCII.")
@@ -59,13 +77,7 @@ def build_contact_sheets(
                     raise PreparationError("A frame identifier cannot fit its contact-sheet label.")
                 x, y = (tile % columns) * cell_width, (tile // columns) * cell_height
                 draw.text((x + 8, y + 12), label, fill="black", font=font)
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", Image.DecompressionBombWarning)
-                    with Image.open(path) as original:
-                        if original.format not in {"JPEG", "PNG"}:
-                            raise PreparationError("Selected frames must be JPEG or PNG images.")
-                        image = original.convert("RGB")
-                        image.thumbnail((cell_width, cell_height - label_height))
+                image.thumbnail((cell_width, cell_height - label_height))
                 canvas.paste(
                     image,
                     (x + (cell_width - image.width) // 2, y + label_height),

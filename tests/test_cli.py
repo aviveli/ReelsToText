@@ -1,12 +1,13 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from reels_to_text.bundles import RunManifest
-from reels_to_text.cli import main
-from reels_to_text.media import MediaStageError, ProbedVideo
+from reels_to_text.cli import _extract_run, main
+from reels_to_text.media import MediaStageError, MediaTools, ProbedVideo
 from reels_to_text.models import EvidenceBundle, FrameEvidence
 from reels_to_text.speech import TranscriptionResult
 from reels_to_text.subtitles import SubtitleCollection, SubtitleTrackResult
@@ -400,6 +401,265 @@ def test_extract_defaults_to_targeted_text_first_collection(monkeypatch, tmp_pat
     assert captured["frame_mode"] == "none"
 
 
+def test_extract_defaults_use_project_paths_and_portable_ffmpeg(monkeypatch, tmp_path, capsys):
+    monkeypatch.chdir(tmp_path)
+    portable = Path(".tools/ffmpeg/ffmpeg-9.0.2-essentials_build/bin")
+    portable.mkdir(parents=True)
+    (portable / "ffmpeg.exe").touch()
+    (portable / "ffprobe.exe").touch()
+    collector = Mock(return_value=tmp_path / "run")
+    interpreter = Mock(return_value=0)
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collector)
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", interpreter)
+
+    assert main(["extract", "local video.mp4"]) == 0
+
+    assert collector.call_args.args == (Path("local video.mp4"), Path(".tools/runs"))
+    assert Path(collector.call_args.kwargs["speech_settings"].model) == Path(
+        ".tools/speech-models/ivrit-turbo"
+    )
+    assert collector.call_args.kwargs["tools"].ffmpeg == portable / "ffmpeg.exe"
+    assert collector.call_args.kwargs["tools"].ffprobe == portable / "ffprobe.exe"
+    assert Path(interpreter.call_args.args[2].home) == Path(".tools/copilot-home")
+
+
+@pytest.mark.parametrize(
+    ("source", "canonical", "platform", "share", "provider_description"),
+    [
+        (
+            "https://instagram.com/reel/ABC_123/?igsh=x",
+            "https://www.instagram.com/reel/ABC_123/",
+            "Instagram",
+            None,
+            True,
+        ),
+        (
+            "https://vt.tiktok.com/Demo123/?utm_source=app",
+            "https://www.tiktok.com/@demo/video/1234567890123456789",
+            "TikTok",
+            "https://vt.tiktok.com/Demo123/",
+            True,
+        ),
+        (
+            "https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true&ref=app",
+            "https://www.facebook.com/reel/1234567890/",
+            "Facebook",
+            "https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true",
+            False,
+        ),
+    ],
+)
+def test_extract_routes_supported_social_links(
+    source,
+    canonical,
+    platform,
+    share,
+    provider_description,
+    monkeypatch,
+    tmp_path,
+    capsys,
+):
+    video = tmp_path / "video.mp4"
+    title = tmp_path / "video.description"
+    resolve = Mock(return_value=canonical)
+    download = Mock(return_value=(video, title if provider_description else None))
+    collect = Mock(return_value=tmp_path / "run")
+    interpret = Mock(return_value=0)
+    if share is not None:
+        monkeypatch.setattr("reels_to_text.cli.resolve_social_video_url", resolve)
+    monkeypatch.setattr("reels_to_text.cli.download_social_video", download)
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collect)
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", interpret)
+    args = [
+        "extract",
+        source,
+        "--output",
+        str(tmp_path),
+        "--model",
+        "local-model",
+        "--copilot-home",
+        str(tmp_path),
+    ]
+
+    assert main(args) == 0
+
+    if share is not None:
+        resolve.assert_called_once_with(share)
+    download.assert_called_once_with(canonical, tmp_path, use_provider_description=True)
+    assert collect.call_args.args == (video, tmp_path)
+    assert collect.call_args.kwargs["source_url"] == canonical
+    assert collect.call_args.kwargs["description_origin"] == (
+        "soclip" if provider_description else "user_supplied"
+    )
+    assert collect.call_args.kwargs["description_file"] == (title if provider_description else None)
+    assert interpret.call_args.kwargs["downloaded_platform"] == platform
+    assert "sending its direct video URL to SoClip" in capsys.readouterr().err
+
+
+def test_local_extract_with_source_url_does_not_acquire(monkeypatch, tmp_path, capsys):
+    video = tmp_path / "local.mp4"
+    download = Mock(side_effect=AssertionError("Local input must not use SoClip."))
+    resolve = Mock(side_effect=AssertionError("Provenance is not permission to fetch."))
+    collect = Mock(return_value=tmp_path / "run")
+    monkeypatch.setattr("reels_to_text.cli.download_social_video", download)
+    monkeypatch.setattr("reels_to_text.cli.resolve_social_video_url", resolve)
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collect)
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", lambda *_args, **_kwargs: 0)
+
+    assert (
+        main(
+            [
+                "extract",
+                str(video),
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--copilot-home",
+                str(tmp_path),
+                "--source-url",
+                "https://example.invalid/reel/provenance",
+            ]
+        )
+        == 0
+    )
+
+    assert collect.call_args.args == (video, tmp_path)
+    assert collect.call_args.kwargs["source_url"] == "https://example.invalid/reel/provenance"
+    assert collect.call_args.kwargs["description_origin"] == "user_supplied"
+    assert "Remote download:" not in capsys.readouterr().err
+    download.assert_not_called()
+    resolve.assert_not_called()
+
+
+def test_extract_user_description_overrides_provider_title(monkeypatch, tmp_path):
+    description = tmp_path / "supplied.txt"
+    video = tmp_path / "video.mp4"
+    download = Mock(return_value=(video, None))
+    collect = Mock(return_value=tmp_path / "run")
+    monkeypatch.setattr("reels_to_text.cli.download_social_video", download)
+    monkeypatch.setattr("reels_to_text.cli.collect_evidence", collect)
+    monkeypatch.setattr(
+        "reels_to_text.cli.load_manifest", lambda _run: SimpleNamespace(collection=None)
+    )
+    monkeypatch.setattr("reels_to_text.cli._extract_run", lambda *_args, **_kwargs: 0)
+
+    assert (
+        main(
+            [
+                "extract",
+                "https://instagram.com/reel/ABC_123/",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--copilot-home",
+                str(tmp_path),
+                "--description-file",
+                str(description),
+            ]
+        )
+        == 0
+    )
+
+    download.assert_called_once_with(
+        "https://www.instagram.com/reel/ABC_123/",
+        tmp_path,
+        use_provider_description=False,
+    )
+    assert collect.call_args.kwargs["description_file"] == description
+    assert collect.call_args.kwargs["description_origin"] == "user_supplied"
+
+
+def test_extract_rejects_unsupported_social_url_before_download(monkeypatch, tmp_path):
+    download = Mock(side_effect=AssertionError("Unsupported URLs cannot start acquisition."))
+    monkeypatch.setattr("reels_to_text.cli.download_social_video", download)
+    with pytest.raises(SystemExit) as exc:
+        main(
+            [
+                "extract",
+                "https://example.com/video/1",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--copilot-home",
+                str(tmp_path),
+            ]
+        )
+    assert exc.value.code == 2
+    download.assert_not_called()
+
+
+def test_failed_share_resolution_does_not_call_soclip(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        "reels_to_text.cli.resolve_social_video_url",
+        Mock(side_effect=MediaStageError("download", "Share link could not be resolved.")),
+    )
+    download = Mock(side_effect=AssertionError("Unresolved shares cannot use SoClip."))
+    monkeypatch.setattr("reels_to_text.cli.download_social_video", download)
+    assert (
+        main(
+            [
+                "extract",
+                "https://vt.tiktok.com/Demo123/",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "local-model",
+                "--copilot-home",
+                str(tmp_path),
+            ]
+        )
+        == 1
+    )
+    assert "Share link could not be resolved." in capsys.readouterr().err
+    download.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"),
+    [
+        ("Instagram", "The input Instagram URL was sent to SoClip for download"),
+        ("TikTok", "The input TikTok URL was sent to SoClip for download"),
+        ("Facebook", "The input Facebook URL was sent to SoClip for download"),
+        (None, "Source URLs and links are not fetched."),
+    ],
+)
+def test_extract_discloses_source_url_access(platform, expected, monkeypatch, tmp_path, capsys):
+    async def extract(*_args, **_kwargs):
+        return SimpleNamespace(
+            reply_he="",
+            attempt_directory=tmp_path,
+            cleanup_errors=[],
+            operational_errors=[],
+        )
+
+    monkeypatch.setattr("reels_to_text.cli.extract_bundle", extract)
+    assert (
+        _extract_run(
+            tmp_path,
+            tmp_path / "video.mp4",
+            None,
+            None,
+            "targeted",
+            MediaTools(),
+            downloaded_platform=platform,
+        )
+        == 0
+    )
+    assert expected in capsys.readouterr().err
+
+
 def test_targeted_extract_rejects_interval_sampling(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "reels_to_text.cli.collect_evidence",
@@ -582,7 +842,7 @@ def test_reinterpret_load_failure_is_nonzero_without_starting_provider(
     output = capsys.readouterr()
     assert not output.out
     assert "Evidence loading failed at storage:" in output.err
-    assert "Result and reply saved" not in output.err
+    assert "Result and replies saved" not in output.err
 
 
 @pytest.mark.parametrize(

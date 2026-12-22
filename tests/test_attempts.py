@@ -75,6 +75,8 @@ def test_persists_separate_utf8_outputs_and_exact_profile_snapshot(prepared):
         reply.result
     )
     assert (attempt.directory / "reply.txt").read_bytes() == reply.reply_he.encode("utf-8")
+    assert (attempt.directory / "final-reply.md").read_text("utf-8") == saved.final_reply_md
+    assert (attempt.directory / "final-reply.html").read_text("utf-8") == saved.final_reply_html
     assert not list(attempt.directory.glob("*.pending"))
     record = _record(attempt)
     assert record.status == "succeeded"
@@ -93,6 +95,40 @@ def test_persists_separate_utf8_outputs_and_exact_profile_snapshot(prepared):
     assert later.directory != attempt.directory
     assert _record(later).profile.instructions == profile.instructions
     assert before == {path: path.read_bytes() for path in attempt.directory.iterdir()}
+
+
+def test_reader_exports_escape_content_and_link_only_safe_sources(prepared):
+    create, reply, _, _ = prepared
+    result = reply.result.model_copy(
+        update={
+            "recommendations": [
+                reply.result.recommendations[0].model_copy(
+                    update={
+                        "description_he": "\u05de\u05e7\u05d5\u05dd <script>.",
+                    }
+                )
+            ]
+        }
+    )
+    attempt = create()
+    saved = attempt.complete(
+        reply.model_copy(
+            update={
+                "result": result,
+                "source_url": "https://example.com/reel?a=1&b=2",
+            }
+        )
+    )
+
+    assert "&lt;script&gt;" in saved.final_reply_md
+    assert "<script>" not in saved.final_reply_md
+    assert '<a href="https://example.com/reel?a=1&amp;b=2">' in saved.final_reply_md
+    assert saved.final_reply_html.startswith('<!doctype html>\n<html lang="he" dir="rtl">')
+    assert "Harbor Cafe" in saved.final_reply_html
+
+    unsafe = create().complete(reply.model_copy(update={"source_url": "javascript:alert(1)"}))
+    assert "<a " not in unsafe.final_reply_md
+    assert "<a " not in unsafe.final_reply_html
 
 
 def test_success_publication_follows_both_output_fsyncs_and_atomic_replacements(
@@ -123,6 +159,8 @@ def test_success_publication_follows_both_output_fsyncs_and_atomic_replacements(
                 reply.result.model_dump_json(indent=2)
             )
             assert (attempt.directory / "reply.txt").read_text("utf-8") == reply.reply_he
+            assert (attempt.directory / "final-reply.md").is_file()
+            assert (attempt.directory / "final-reply.html").is_file()
             assert _record(attempt).status == "unvalidated"
         result = original_replace(path, target)
         events.append(("published", filename))
@@ -137,6 +175,10 @@ def test_success_publication_follows_both_output_fsyncs_and_atomic_replacements(
         ("published", "result.json"),
         ("synced", "reply.txt"),
         ("published", "reply.txt"),
+        ("synced", "final-reply.md"),
+        ("published", "final-reply.md"),
+        ("synced", "final-reply.html"),
+        ("published", "final-reply.html"),
         ("synced", "attempt.json"),
         ("published", "attempt.json"),
     ]
@@ -147,10 +189,16 @@ def test_success_publication_follows_both_output_fsyncs_and_atomic_replacements(
     [
         "result_write",
         "reply_write",
+        "final_reply_write",
+        "final_reply_html_write",
         "result_fsync",
         "reply_fsync",
+        "final_reply_fsync",
+        "final_reply_html_fsync",
         "result_rename",
         "reply_rename",
+        "final_reply_rename",
+        "final_reply_html_rename",
         "success_status",
         "status_fsync",
         "status_rename",
@@ -177,6 +225,8 @@ def test_write_failures_never_report_success_or_change_earlier_success(
         if (
             (failure == "result_write" and filename == "result.json")
             or (failure == "reply_write" and filename == "reply.txt")
+            or (failure == "final_reply_write" and filename == "final-reply.md")
+            or (failure == "final_reply_html_write" and filename == "final-reply.html")
             or (
                 failure == "success_status"
                 and filename == "attempt.json"
@@ -190,6 +240,8 @@ def test_write_failures_never_report_success_or_change_earlier_success(
         if (
             (failure == "result_fsync" and current_file == "result.json")
             or (failure == "reply_fsync" and current_file == "reply.txt")
+            or (failure == "final_reply_fsync" and current_file == "final-reply.md")
+            or (failure == "final_reply_html_fsync" and current_file == "final-reply.html")
             or (
                 failure == "status_fsync"
                 and current_file == "attempt.json"
@@ -204,6 +256,8 @@ def test_write_failures_never_report_success_or_change_earlier_success(
         if (
             (failure == "result_rename" and filename == "result.json")
             or (failure == "reply_rename" and filename == "reply.txt")
+            or (failure == "final_reply_rename" and filename == "final-reply.md")
+            or (failure == "final_reply_html_rename" and filename == "final-reply.html")
             or (
                 failure == "status_rename"
                 and filename == "attempt.json"

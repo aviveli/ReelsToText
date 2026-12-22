@@ -82,7 +82,10 @@ send all selected Zakira scenes in a single interpretation:
 
 Text-only collection does not capture frames. Full multimodal mode requires
 `--frame-mode multimodal`; targeted and text-only modes require `--frame-mode none`.
-All modes send only selected evidence and never fetch source URLs or links.
+Interpretation sends only selected evidence. `reinterpret` and `agent-extract`
+do not acquire source media. The deterministic `extract` command can download an
+explicitly supplied supported public video URL through SoClip. Other source URLs
+and links in descriptions are not fetched.
 
 For an explicit full multimodal run, select Zakira scenes and decoded boundary
 frames. Use the compatible project-local Zakira **0.17.2** and FFmpeg/ffprobe
@@ -164,9 +167,10 @@ even if the controller later omits frames. Scenes plus anchors must fit
 Scene boundaries can miss brief overlays or small text; this is not continuous
 watching, OCR, or guaranteed coverage. `--subtitles`, `--description-file`,
 `--source-url` (provenance only), `--profile`, and `--evidence-matching` are supported.
-URL feasibility experiments do **not** establish production Instagram/Facebook
-intake, authenticated Playwright login, rate-limit avoidance, or paid-downloader
-replacement. Neither videos nor description links are fetched.
+`agent-extract` uses local video paths only. The separate deterministic `extract`
+command can download an explicitly supplied public Instagram, TikTok, or Facebook
+video URL through SoClip. It does not use browser sessions, cookies, or login
+access. It does not fetch links from descriptions.
 
 Before any model request, stderr discloses eligible remote text/images, retention,
 and effective limits. Defaults are 1,800 seconds per run, 120 per media operation,
@@ -556,10 +560,45 @@ generalization. The reports do not score semantic quality or select a winner.
 
 Complete the local speech-model setup and enable FFmpeg as described below.
 Use an **already authenticated** Copilot home; the verified local setup uses
-`.tools\copilot-home`. Interpretation sends selected speech, subtitles, and
-supplied or retained post descriptions to Copilot and consumes provider usage.
-Depending on the scope, it can also send contact sheets of selected frames.
-Interpretation does not download media, follow evidence links, or fetch source URLs.
+`.tools\copilot-home`. Interpretation sends selected speech, subtitles, and supplied or retained post
+descriptions to Copilot and consumes provider usage. Depending on the scope, it
+can also send contact sheets of selected frames. The `extract` input can be a
+local video path or a supported public HTTPS video URL:
+
+| Platform | Direct video examples | Share link examples |
+| --- | --- | --- |
+| Instagram | `https://www.instagram.com/reel/ABC123/`, `https://www.instagram.com/p/ABC123/` | `https://www.instagram.com/share/reel/Demo123/` |
+| TikTok | `https://www.tiktok.com/@demo/video/1234567890123456789` | `https://vt.tiktok.com/Demo123/`, `https://vm.tiktok.com/Demo123/`, `https://www.tiktok.com/t/Demo123/` |
+| Facebook | `https://www.facebook.com/reel/1234567890/`, `https://www.facebook.com/watch/?v=1234567890`, `https://www.facebook.com/DemoPage/videos/1234567890/` | `https://www.facebook.com/share/r/Demo123/?fb_share_wa_redirect=true`, `https://fb.watch/Demo123/` |
+
+These are format examples, not sample videos. The CLI follows at most four
+HTTPS redirects on the same platform before it sends the canonical video URL
+to SoClip. It does not use browser sessions, cookies, or login access. Private
+posts, closed-group posts, and videos that require login are not supported.
+If a share link does not resolve, copy the direct video URL or use a local file.
+
+An explicit video URL triggers a SoClip request and download. A local video
+with `--source-url` records provenance only and does not trigger a request.
+The SoClip request and download have one attempt, a 120-second time limit,
+a 256-KiB API response limit, and a 128-MiB video limit. The downloader keeps
+the video under `OUTPUT\downloads\reel-*`. Reuse that local video for another
+extraction without another SoClip request.
+
+On Windows, the CLI reads the protected API key from
+`.tools\soclip-api-key.dpapi`. `SOCLIP_API_KEY` overrides that key and works on
+other platforms. To save a key for your Windows account, run this from the
+repository root:
+
+```powershell
+New-Item -ItemType Directory -Force '.tools' | Out-Null
+Read-Host 'SoClip API key' -AsSecureString |
+  ConvertFrom-SecureString |
+  Set-Content -LiteralPath '.tools\soclip-api-key.dpapi'
+```
+
+The CLI uses a SoClip post title as untimed description evidence when available.
+A supplied `--description-file` takes precedence. The title is not a subtitle
+track or verified live-post text.
 
 ```powershell
 $copilotHome = '.tools\copilot-home'
@@ -577,11 +616,24 @@ Replace the run placeholder with the directory printed by `extract` (or an
 existing `collect-evidence` run). `extract` collects evidence into a new unique
 run, then interprets the committed bundle. Optional `--description-file`,
 `--subtitles`, and `--source-url`, plus frame/media/speech settings, match
-`collect-evidence`. `--model` is the **local speech-model directory**, required
-for extraction; `--copilot-model` is the **remote vision model**, defaulting to
-`claude-sonnet-5.5` for both commands. `--interpretation-timeout` changes the
-default 180-second interpretation deadline. Extraction accepts videos up to
-180 seconds.
+`collect-evidence`. `--model` is the **local speech-model directory**. Its
+`extract` default is `.tools\speech-models\ivrit-turbo`; install that model
+before extraction. `--copilot-model` is the **remote interpretation model**,
+defaulting to `claude-sonnet-5.5` for both commands. `--interpretation-timeout`
+changes the default 180-second interpretation deadline. Extraction accepts
+videos up to 180 seconds.
+
+`extract` also defaults to `.tools\runs` for output and
+`.tools\copilot-home` for the authenticated Copilot home. If both project-local
+FFmpeg 9 binaries exist under `.tools\ffmpeg`, `extract` uses them. Otherwise,
+it resolves `ffmpeg` and `ffprobe` from `PATH`. Other commands keep their
+existing explicit-argument requirements.
+
+For a public link, `extract` resolves a supported share URL and sends the
+canonical video URL to SoClip. It stores the downloaded video under the run's
+`downloads\` directory. A local video with `--source-url` uses the URL only as
+provenance. A supplied description file takes precedence over a SoClip title.
+The title stays untimed and retains its provider origin.
 
 | Extraction scope | Evidence and limits |
 | --- | --- |
@@ -619,8 +671,10 @@ text already in the manifest. It requires no FFmpeg, speech model, original vide
 supplied subtitles, or original description file. The run can be relocated with
 its retained files. Each interpretation saves a new
 `RUN\attempts\attempt-<unique-id>` containing `result.json`, `reply.txt`,
-and `attempt.json`. Attempts that use images also retain contact sheets and their
-mapping. Prior attempts and retained frames remain unchanged.
+`final-reply.md`, `final-reply.html`, and `attempt.json`. The Markdown and HTML
+files provide reader-friendly copies of the validated result. Attempts that use
+images also retain contact sheets and their mapping. Prior attempts and retained
+frames remain unchanged.
 Re-interpretation defaults to the scope recorded in the manifest and never
 starts a new visual search. Targeted and text-only re-interpretation send no
 images. To use retained frames, select `--evidence-scope multimodal`. Older
@@ -869,6 +923,8 @@ Each unique `attempt-*` directory retains its own contact sheets/mapping plus:
 | `attempt.json` | Versioned status, selected model, complete profile snapshot, effective profile/system instructions, and failure stage/type when applicable. |
 | `result.json` | Validated structured extraction result, without the reply wrapper. |
 | `reply.txt` | The separate readable Hebrew reply, encoded as UTF-8. |
+| `final-reply.md` | Reader-friendly Markdown with source attribution and safety notes. |
+| `final-reply.html` | Reader-friendly Hebrew HTML with right-to-left layout and copy support. |
 
 Model settings and profiles are snapshotted before asynchronous interpretation.
 Raw-instruction calls record those instructions with a null structured profile.
@@ -878,8 +934,9 @@ content; keep the output directory outside Git.
 
 Outputs are written to exclusive temporary files, flushed and `fsync`ed, then
 atomically replaced. The canonical `attempt.json` is committed as `succeeded`
-**last**, after both outputs are committed; a valid empty extraction follows the
-same rule. Only that canonical success status denotes a completed extraction:
+**last**, after all four result and reply files are committed; a valid empty
+extraction follows the same rule. Only that canonical success status denotes a
+completed extraction:
 `pending`, `unvalidated`, partial output files, and `*.pending` files do not.
 Failed attempts record their failure stage and exception type, not provider error
 text, and never replace earlier successful attempts.

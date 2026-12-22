@@ -23,6 +23,7 @@ from reels_to_text.attempts import (
 from reels_to_text.contact_sheets import ImageLimits, PreparationError, build_contact_sheets
 from reels_to_text.frames import TargetedFrameMapping
 from reels_to_text.interpretation import (
+    TARGETED_MISSING_NAME_NOTE,
     TEXT_ONLY_SCOPES,
     InterpretationError,
     InterpretationRequest,
@@ -37,6 +38,7 @@ from reels_to_text.interpretation import (
     validate_targeted_response,
 )
 from reels_to_text.models import (
+    TARGETED_CUE_LIMIT,
     Contract,
     EvidenceBundle,
     EvidenceScope,
@@ -151,6 +153,15 @@ def _frame_text_index(request: InterpretationRequest) -> dict[str, object]:
 
 
 def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) -> str:
+    frame_tiles = {
+        ref.evidence_id: {
+            "attachment": _sheet_name(sheet_number, sheet.media_type),
+            "tile_number": tile_number,
+            **ref.model_dump(),
+        }
+        for sheet_number, sheet in enumerate(request.contact_sheets, 1)
+        for tile_number, ref in enumerate(sheet.frame_refs, 1)
+    }
     return json.dumps(
         {
             "duration_seconds": request.duration_seconds,
@@ -169,11 +180,23 @@ def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) 
             **(
                 {
                     "targeted_visual_gap_request": (
-                        "Return a text-only draft and up to four specific, actionable visual "
-                        "gap candidates. Each candidate must identify a subject hint present "
-                        "in its cited timed speech/subtitle cue, ask one concrete question, "
+                        f"Return a text-only draft and up to {TARGETED_CUE_LIMIT} actionable "
+                        "visual gap candidates. Each candidate must include a subject hint "
+                        "from its cited timed speech/subtitle cue, ask one concrete question, "
                         "name its one-based draft recommendation index, and supply a Hebrew "
                         "label for the missing detail. Give each candidate a unique candidate_id. "
+                        "Prioritize names missing from the text of a recommendation list. "
+                        "For each unnamed cafe or other place, ask what exact name is shown "
+                        "on screen for that entry (gap_kind='name'). The hint is the literal "
+                        "spoken description, not the missing name. Use the entry's own timed "
+                        "evidence and estimate where the creator describes its distinguishing "
+                        "feature, even in a long segment with multiple entries. Use distinct "
+                        "timestamps for distinct entries in a shared segment. Use that same "
+                        "estimate for the draft's first timed citation. Anchor to the description, "
+                        "not to a transition such as 'next place'. For name-only uncertainty in "
+                        "the draft, use "
+                        f"'{TARGETED_MISSING_NAME_NOTE}' as a separate note; preserve other "
+                        "uncertainties separately. "
                         "Recognize unresolved directions in any language. For Hebrew, treat "
                         "'\u05d9\u05d5\u05e6\u05d0\u05d9\u05dd "
                         "\u05dc\u05db\u05d9\u05d5\u05d5\u05df \u05d4\u05d6\u05d4' "
@@ -192,12 +215,51 @@ def _prompt(request: InterpretationRequest, *, evidence_matching: bool = False) 
                     "targeted_visual_follow_up": {
                         "validated_text_draft": request.targeted_draft.model_dump(),
                         "questions": [
-                            item.model_dump() for item in request.targeted_gap_candidates
+                            {
+                                **item.model_dump(),
+                                "sampled_frame_ids": request.targeted_frame_ids_by_candidate.get(
+                                    item.candidate_id, []
+                                ),
+                                "local_ocr_hints_unverified": [
+                                    {
+                                        "frame_id": frame_id,
+                                        "text": request.targeted_ocr_text_by_frame[frame_id],
+                                    }
+                                    for frame_id in request.targeted_frame_ids_by_candidate.get(
+                                        item.candidate_id, []
+                                    )
+                                    if frame_id in request.targeted_ocr_text_by_frame
+                                ],
+                                "label_scan_found_no_matching_name": (
+                                    item.candidate_id in request.targeted_ocr_fallback_candidate_ids
+                                ),
+                                "sampled_tiles": [
+                                    frame_tiles[frame_id]
+                                    for frame_id in request.targeted_frame_ids_by_candidate.get(
+                                        item.candidate_id, []
+                                    )
+                                    if frame_id in frame_tiles
+                                ],
+                            }
+                            for item in request.targeted_gap_candidates
                         ],
                         "response_contract": (
                             "Return one resolution for each candidate_id. Include answer_he and "
                             "evidence_refs copied from selected frames only when the relevant "
                             "detail is readable; otherwise use null and an empty reference list. "
+                            "For a name gap, answer with only the exact on-screen name and cite "
+                            "only frames listed for that candidate. Use sampled_tiles to find "
+                            "each frame by attachment and one-based row-major tile number. "
+                            "Local OCR hints are unverified navigation aids, not evidence; "
+                            "confirm any name against the cited image. When "
+                            "label_scan_found_no_matching_name is true, inspect all listed tiles "
+                            "for readable names. Examine each tile for title cards, overlays, and "
+                            "signs, including Latin letters beside non-Latin subtitles. One "
+                            "legible tile is enough. Match the scene to the draft description. "
+                            "Use null if the label could belong to another recommendation or "
+                            "conflicts with competing identities in the draft. Include "
+                            "bilingual_names for names introduced in a readable answer, or an "
+                            "empty list if none apply. "
                             "Do not alter the validated draft."
                         ),
                     }
@@ -324,6 +386,8 @@ class CopilotInterpreter:
         rejected_candidate_count: int = 0,
         frames: list[FrameEvidence] | None = None,
         mappings: list[TargetedFrameMapping] | None = None,
+        captured_frames: list[FrameEvidence] | None = None,
+        captured_mappings: list[TargetedFrameMapping] | None = None,
         ocr_record: TargetedOcrRecord | None = None,
         failure_reason: str | None = None,
     ) -> SavedRecommendationReply:
@@ -341,8 +405,9 @@ class CopilotInterpreter:
                 status=status,
                 candidates=candidates,
                 rejected_candidate_count=rejected_candidate_count,
-                frames=frames or [],
-                mappings=mappings or [],
+                frames=captured_frames or frames or [],
+                mappings=captured_mappings or mappings or [],
+                submitted_frame_ids=[frame.id for frame in (frames or [])],
                 ocr=ocr_record,
                 failure_reason=failure_reason,
             )
@@ -377,10 +442,18 @@ class CopilotInterpreter:
         frame_root: Path,
         profile: ExtractionProfile | None = None,
         rejected_candidate_count: int = 0,
+        captured_frames: list[FrameEvidence] | None = None,
+        captured_mappings: list[TargetedFrameMapping] | None = None,
         ocr_record: TargetedOcrRecord | None = None,
     ) -> SavedRecommendationReply:
         if self.evidence_mode != "targeted" or not frames or not candidates:
             raise InterpretationError("A targeted visual request requires candidates and frames.")
+        frame_ids_by_candidate: dict[str, list[str]] = {}
+        for mapping in mappings:
+            if mapping.candidate_id is not None:
+                ids = frame_ids_by_candidate.setdefault(mapping.candidate_id, [])
+                if mapping.frame_id not in ids:
+                    ids.append(mapping.frame_id)
         response = await self._interpret_bundle(
             bundle,
             frame_root=frame_root,
@@ -390,11 +463,16 @@ class CopilotInterpreter:
             targeted_visual_pass=True,
             targeted_draft=draft,
             targeted_gap_candidates=candidates,
+            targeted_frame_ids_by_candidate=frame_ids_by_candidate,
+            targeted_ocr_text_by_frame={
+                frame_id: ocr_record.text_by_frame[frame_id]
+                for frame_id in (item.id for item in frames)
+                if ocr_record is not None and frame_id in ocr_record.text_by_frame
+            },
+            targeted_ocr_fallback_candidate_ids=(
+                ocr_record.fallback_candidate_ids if ocr_record else []
+            ),
         )
-        frame_ids_by_candidate: dict[str, list[str]] = {}
-        for mapping in mappings:
-            if mapping.candidate_id is not None:
-                frame_ids_by_candidate.setdefault(mapping.candidate_id, []).append(mapping.frame_id)
         try:
             result, matched = validate_targeted_resolutions(
                 response.raw,
@@ -416,8 +494,9 @@ class CopilotInterpreter:
                 status=status,
                 candidates=candidates,
                 rejected_candidate_count=rejected_candidate_count,
-                frames=frames,
-                mappings=mappings,
+                frames=captured_frames or frames,
+                mappings=captured_mappings or mappings,
+                submitted_frame_ids=[frame.id for frame in frames],
                 ocr=ocr_record,
             )
         )
@@ -580,6 +659,9 @@ class CopilotInterpreter:
         targeted_visual_pass: bool = False,
         targeted_draft: ExtractionResult | None = None,
         targeted_gap_candidates: list[TargetedVisualGap] | None = None,
+        targeted_frame_ids_by_candidate: dict[str, list[str]] | None = None,
+        targeted_ocr_text_by_frame: dict[str, str] | None = None,
+        targeted_ocr_fallback_candidate_ids: list[str] | None = None,
     ) -> _InterpretationResponse:
         """Prepare retained evidence only; never open source media or description files."""
         if profile is not None and profile_instructions is not None:
@@ -605,10 +687,19 @@ class CopilotInterpreter:
             return InterpretationRequest(
                 duration_seconds=bundle.duration_seconds,
                 text_evidence=[item for item in bundle.evidence if isinstance(item, TextEvidence)],
-                contact_sheets=build_contact_sheets(frames, frame_root, limits),
+                contact_sheets=build_contact_sheets(
+                    frames,
+                    frame_root,
+                    limits,
+                    prioritize_text=any(
+                        candidate.gap_kind == "name" for candidate in targeted_gap_candidates or []
+                    ),
+                ),
                 profile_instructions=category_instructions,
                 descriptions=[
-                    PostDescriptionInput(id=item.id, kind=item.kind, text=item.text)
+                    PostDescriptionInput(
+                        id=item.id, kind=item.kind, text=item.text, origin=item.origin
+                    )
                     for item in bundle.evidence
                     if isinstance(item, PostDescriptionEvidence)
                 ],
@@ -616,6 +707,9 @@ class CopilotInterpreter:
                 targeted_visual_pass=targeted_visual_pass,
                 targeted_draft=targeted_draft,
                 targeted_gap_candidates=targeted_gap_candidates or [],
+                targeted_frame_ids_by_candidate=targeted_frame_ids_by_candidate or {},
+                targeted_ocr_text_by_frame=targeted_ocr_text_by_frame or {},
+                targeted_ocr_fallback_candidate_ids=(targeted_ocr_fallback_candidate_ids or []),
             )
 
         return await self._interpret(

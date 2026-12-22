@@ -164,7 +164,10 @@ def test_frame_selection_prefers_matched_scan_and_keeps_cue_fallbacks():
         frames,
         mappings,
         candidates,
-        LocalOcrResult(status="completed", text_by_frame={"scan-1": "Cafe Kafe"}),
+        LocalOcrResult(
+            status="completed",
+            text_by_frame={"scan-1": "Cafe Kafe", "cue-2a": "Park Cafe"},
+        ),
     )
     assert [frame.id for frame in selection.frames] == ["scan-1", "cue-2a", "cue-2b"]
     assert selection.record.selected_frame_ids_by_candidate == {

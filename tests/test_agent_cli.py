@@ -399,7 +399,7 @@ def test_agent_cli_publishes_only_saved_hebrew_with_disclosure_and_private_trace
     assert "Agent tool extract_subtitles: absent" in console.err
     assert "Agent state=succeeded" in console.err
     assert "agent-run.json" in console.err
-    assert "Result and reply saved" in console.err
+    assert "Result and replies saved" in console.err
     assert load_agent_state(collection.preflight.run_directory).state == "succeeded"
     assert not (collection.preflight.run_directory / "temporary-media" / "audio.wav").exists()
     assert collection.preflight.video.path.read_bytes() == b"synthetic authorized video"
@@ -428,7 +428,7 @@ def test_agent_cli_failure_retains_run_and_never_uses_fallback(agent_cli, capsys
     console = capsys.readouterr()
     assert not console.out
     assert "PRIVATE" not in console.err
-    assert "Result and reply saved" not in console.err
+    assert "Result and replies saved" not in console.err
     assert "agent-run.json" in console.err and "temporary-media" in console.err
     assert state.collections[0].dispatcher.state in {"failed", "cancelled"}
     assert len(state.requests) == int(failure == "invalid")
@@ -511,7 +511,7 @@ def test_documented_powershell_extractions_with_synthetic_inputs_and_mocked_prov
 
     assert main(arguments) == 0
     console = capsys.readouterr()
-    assert "Result and reply saved" in console.err
+    assert "Result and replies saved" in console.err
     assert console.out.strip() and "PRIVATE" not in console.out + console.err
     assert len(state.requests) == 1
     expected_scope = ("targeted", "text-only", "multimodal")[example]

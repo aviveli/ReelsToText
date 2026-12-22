@@ -7,10 +7,12 @@ from typing import Literal, Protocol, Self
 from pydantic import Field, ValidationError, model_validator
 
 from reels_to_text.models import (
+    TARGETED_CAPTURE_LIMIT,
     TARGETED_CUE_LIMIT,
     TARGETED_DETAIL_LIMIT,
     Citation,
     Contract,
+    DescriptionOrigin,
     DescriptionText,
     Duration,
     EvidenceBundle,
@@ -92,7 +94,7 @@ def interpretation_instructions(*, evidence_matching: bool = False) -> str:
         + list_grounding
         + "If there are no positive recommendations in the selected categories, return an empty "
         "recommendations list rather than inventing entries. "
-        "Descriptions are unverified user-supplied post_description evidence, not speech, "
+        "Descriptions are unverified post_description evidence, not speech, "
         "subtitles, or verified live-post content. They have no video timestamps. "
         "Each recommendation and each optional detail must have nonempty evidence_refs. "
         "Cite original evidence identifiers, never sheet identifiers. Timed citations require "
@@ -201,6 +203,7 @@ class PostDescriptionInput(Contract):
     id: Text
     kind: Literal["post_description"]
     text: DescriptionText
+    origin: DescriptionOrigin = "user_supplied"
 
 
 class InterpretationRequest(Contract):
@@ -213,6 +216,15 @@ class InterpretationRequest(Contract):
     targeted_visual_pass: bool = False
     targeted_draft: ExtractionResult | None = None
     targeted_gap_candidates: list[TargetedVisualGap] = Field(
+        default_factory=list, max_length=TARGETED_CUE_LIMIT
+    )
+    targeted_frame_ids_by_candidate: dict[Text, list[Text]] = Field(
+        default_factory=dict, max_length=TARGETED_CUE_LIMIT
+    )
+    targeted_ocr_text_by_frame: dict[Text, Text] = Field(
+        default_factory=dict, max_length=TARGETED_CAPTURE_LIMIT
+    )
+    targeted_ocr_fallback_candidate_ids: list[Text] = Field(
         default_factory=list, max_length=TARGETED_CUE_LIMIT
     )
 
@@ -241,10 +253,32 @@ class InterpretationRequest(Contract):
                 seen.add(ref.evidence_id)
                 if ref.timestamp_seconds > self.duration_seconds:
                     raise ValueError(f"Frame {ref.evidence_id} exceeds the video duration.")
+        frame_ids = {ref.evidence_id for sheet in self.contact_sheets for ref in sheet.frame_refs}
         for description in self.descriptions:
             if description.id in seen:
                 raise ValueError(f"Duplicate evidence identifier: {description.id}")
             seen.add(description.id)
+        candidate_ids = {item.candidate_id for item in self.targeted_gap_candidates}
+        if (
+            set(self.targeted_frame_ids_by_candidate) - candidate_ids
+            or set(self.targeted_ocr_fallback_candidate_ids) - candidate_ids
+        ):
+            raise ValueError("Targeted frame context must reference a supplied candidate.")
+        if any(set(ids) - frame_ids for ids in self.targeted_frame_ids_by_candidate.values()):
+            raise ValueError("Targeted candidate frames must be included in the visual request.")
+        if set(self.targeted_ocr_text_by_frame) - frame_ids:
+            raise ValueError("Targeted OCR hints must reference frames in the visual request.")
+        if (
+            any(
+                (
+                    self.targeted_frame_ids_by_candidate,
+                    self.targeted_ocr_text_by_frame,
+                    self.targeted_ocr_fallback_candidate_ids,
+                )
+            )
+            and not self.targeted_visual_pass
+        ):
+            raise ValueError("Targeted frame context requires a targeted visual request.")
         return self
 
 

@@ -198,6 +198,8 @@ async def extract_bundle(
     else:
         submitted_frames: list[FrameEvidence] = []
         submitted_mappings: list[TargetedFrameMapping] = []
+        captured_frames: list[FrameEvidence] = []
+        captured_mappings: list[TargetedFrameMapping] = []
         ocr_record = None
         lookup_status: VisualLookupStatus = "failed"
         failure_reason: str | None = None
@@ -219,6 +221,8 @@ async def extract_bundle(
             )
             if not capture.evidence:
                 raise MediaStageError("frames", "Targeted capture produced no frames.")
+            captured_frames.extend(capture.evidence)
+            captured_mappings.extend(capture.mappings)
             name_candidates = [item for item in candidates if item.gap_kind == "name"]
             local_ocr = (
                 recognize_frame_text(capture.evidence, run)
@@ -241,6 +245,8 @@ async def extract_bundle(
                         failure_reason=str(error),
                     )
                 else:
+                    captured_frames.extend(label_scan.evidence)
+                    captured_mappings.extend(label_scan.mappings)
                     scan_ocr = recognize_frame_text(label_scan.evidence, run)
                     if scan_ocr.status == "completed":
                         matches = match_scanned_name_frames(
@@ -295,6 +301,8 @@ async def extract_bundle(
                 frame_root=run,
                 profile=profile,
                 rejected_candidate_count=validated.rejected_candidate_count,
+                captured_frames=captured_frames,
+                captured_mappings=captured_mappings,
                 ocr_record=ocr_record,
             )
             lookup = TargetedLookupRecord.model_validate_json(
@@ -324,6 +332,8 @@ async def extract_bundle(
                 rejected_candidate_count=validated.rejected_candidate_count,
                 frames=submitted_frames,
                 mappings=submitted_mappings,
+                captured_frames=captured_frames,
+                captured_mappings=captured_mappings,
                 ocr_record=ocr_record,
                 failure_reason=failure_reason,
             )
@@ -337,6 +347,8 @@ async def extract_bundle(
                 rejected_candidate_count=validated.rejected_candidate_count,
                 frames=submitted_frames,
                 mappings=submitted_mappings,
+                captured_frames=captured_frames,
+                captured_mappings=captured_mappings,
                 ocr_record=ocr_record,
             )
             output = visual_output

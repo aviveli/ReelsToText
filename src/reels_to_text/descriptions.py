@@ -7,7 +7,12 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from reels_to_text.media import MediaStageError
-from reels_to_text.models import Contract, PostDescriptionEvidence, SourceIdentity
+from reels_to_text.models import (
+    Contract,
+    DescriptionOrigin,
+    PostDescriptionEvidence,
+    SourceIdentity,
+)
 
 MAX_DESCRIPTION_BYTES = 64 * 1024
 
@@ -18,7 +23,10 @@ class DescriptionCollection(Contract):
 
 
 def collect_description(
-    source: str | Path | None = None, *, source_url: str | None = None
+    source: str | Path | None = None,
+    *,
+    source_url: str | None = None,
+    origin: DescriptionOrigin = "user_supplied",
 ) -> DescriptionCollection:
     """Associate supplied text with the video by caller choice, not live-post verification."""
     if source is None:
@@ -58,6 +66,7 @@ def collect_description(
             source=SourceIdentity(
                 path=str(path), sha256=hashlib.sha256(raw).hexdigest(), url=source_url
             ),
+            origin=origin,
         )
     except ValidationError as error:
         raise MediaStageError(

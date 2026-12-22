@@ -15,6 +15,7 @@ from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.media import MediaStageError, MediaTools, Stage, probe_video
 from reels_to_text.models import (
     Contract,
+    DescriptionOrigin,
     EvidenceBundle,
     EvidenceScope,
     FrameEvidence,
@@ -303,6 +304,7 @@ def collect_evidence(
     tools: MediaTools | None = None,
     supplied_subtitles: str | Path | None = None,
     description_file: str | Path | None = None,
+    description_origin: DescriptionOrigin = "user_supplied",
     source_url: str | None = None,
     request_subtitle_lookup: bool = False,
     frame_mode: Literal["none", "interval", "multimodal"] = "interval",
@@ -326,7 +328,9 @@ def collect_evidence(
     run = new_run(output_directory)
     try:
         started = time.perf_counter()
-        description = collect_description(description_file, source_url=source_url)
+        description = collect_description(
+            description_file, source_url=source_url, origin=description_origin
+        )
         timings["description"] = time.perf_counter() - started
         started = time.perf_counter()
         subtitles = collect_subtitles(video, supplied_path=supplied_subtitles, tools=tools)

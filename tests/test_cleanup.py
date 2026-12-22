@@ -207,7 +207,7 @@ def test_failed_interpretation_or_storage_preserves_media_and_discloses_location
     assert main(["reinterpret", str(run), "--copilot-home", str(run.parent)]) == 1
     console = capsys.readouterr()
     assert not console.out
-    assert "Result and reply saved" not in console.err
+    assert "Result and replies saved" not in console.err
     assert str(run / "temporary-media") in console.err
     assert (run / "temporary-media" / "audio.wav").exists()
     assert (run / "temporary-media" / "video.mp4").exists()
@@ -246,7 +246,7 @@ def test_cleanup_failure_keeps_success_and_reports_separately(workspace, monkeyp
     assert main(["reinterpret", str(run), "--copilot-home", str(run.parent)]) == 2
     console = capsys.readouterr()
     assert console.out
-    assert "Result and reply saved" in console.err
+    assert "Result and replies saved" in console.err
     assert "Extraction succeeded; temporary-media cleanup is incomplete" in console.err
     assert "audio.wav" in console.err
     assert "Interpretation failed" not in console.err
