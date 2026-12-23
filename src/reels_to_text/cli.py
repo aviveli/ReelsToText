@@ -20,6 +20,10 @@ from reels_to_text.extraction import extract_bundle, reinterpret_bundle, resolve
 from reels_to_text.final_reply import FINAL_REPLY_FILENAME, FINAL_REPLY_HTML_FILENAME
 from reels_to_text.frames import FrameSamplingSettings, sample_frames
 from reels_to_text.interpretation import EvidenceScope, InterpretationError
+from reels_to_text.link_extraction import DEFAULT_COPILOT_HOME as _DEFAULT_COPILOT_HOME
+from reels_to_text.link_extraction import DEFAULT_OUTPUT as _DEFAULT_OUTPUT
+from reels_to_text.link_extraction import DEFAULT_SPEECH_MODEL as _DEFAULT_SPEECH_MODEL
+from reels_to_text.link_extraction import PORTABLE_FFMPEG_BIN as _PORTABLE_FFMPEG_BIN
 from reels_to_text.media import MediaStageError, MediaTools, probe_video
 from reels_to_text.models import (
     TARGETED_FRAME_LIMIT,
@@ -36,11 +40,6 @@ from reels_to_text.soclip import (
 from reels_to_text.speech import TranscriptionSettings, transcribe_video
 from reels_to_text.subtitles import collect_subtitles
 from reels_to_text.zakira import ZakiraSettings
-
-_DEFAULT_OUTPUT = Path(".tools") / "runs"
-_DEFAULT_COPILOT_HOME = Path(".tools") / "copilot-home"
-_DEFAULT_SPEECH_MODEL = Path(".tools") / "speech-models" / "ivrit-turbo"
-_PORTABLE_FFMPEG_BIN = Path(".tools") / "ffmpeg" / "ffmpeg-9.0.2-essentials_build" / "bin"
 
 
 def _positive_timeout(value: str) -> float:

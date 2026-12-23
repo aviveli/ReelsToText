@@ -68,7 +68,12 @@ _READER_NOTE = (
 )
 
 
-def _name_formatter(names: list[BilingualName]) -> Callable[[str], str]:
+def _name_formatter(
+    names: list[BilingualName],
+    english_markup: Callable[[str], str] = lambda english: (
+        f'<bdi dir="ltr">{escape(english)}</bdi>'
+    ),
+) -> Callable[[str], str]:
     spellings: dict[str, set[tuple[str, str]]] = {}
     for name in names:
         if not re.search(r"[\u05d0-\u05ea]", name.hebrew) or not re.search(
@@ -110,9 +115,7 @@ def _name_formatter(names: list[BilingualName]) -> Callable[[str], str]:
                 parts.append(escape(match[0]))
             else:
                 hebrew, english = pair
-                parts.append(
-                    f'{escape(match["prefix"] + hebrew)} (<bdi dir="ltr">{escape(english)}</bdi>)'
-                )
+                parts.append(f"{escape(match['prefix'] + hebrew)} ({english_markup(english)})")
             end = match.end()
         parts.append(escape(text[end:]))
         return "".join(parts)
@@ -122,6 +125,68 @@ def _name_formatter(names: list[BilingualName]) -> Callable[[str], str]:
 
 def render_final_reply(result: ExtractionResult, *, source_url: str | None = None) -> str:
     return _render_reader_content(result, source_url=source_url, html_headings=False)
+
+
+def _recommendation_label(recommendation, format_names: Callable[[str], str]) -> str:
+    name = recommendation.name or (
+        "\u05d0\u05d5\u05db\u05dc"
+        if recommendation.category == "restaurant"
+        else "\u05d4\u05de\u05dc\u05e6\u05d4 \u05dc\u05dc\u05d0 \u05e9\u05dd"
+    )
+    icon = (
+        _MEANING_ICONS[recommendation.reader_icon]
+        if recommendation.reader_icon is not None
+        else _ICONS.get(recommendation.category, "\U0001f4cc")
+    )
+    return f"{icon} {format_names(name)}"
+
+
+def render_telegram_reply(result: ExtractionResult, *, source_url: str | None = None) -> str:
+    """Reader layout of the final reply in Telegram HTML (b, i, a only), without evidence IDs.
+
+    Blocks are separated by blank lines and every line closes its own tags, so the
+    text can be split at line boundaries without breaking the markup.
+    """
+    format_names = _name_formatter(result.bilingual_names, escape)
+
+    def prose(text: str) -> str:
+        return format_names(" ".join(text.split()))
+
+    blocks = ["<b>\u05d4\u05de\u05dc\u05e6\u05d5\u05ea</b>"]
+    for number, recommendation in enumerate(result.recommendations, start=1):
+        lines = [
+            f"<b>{number}. {_recommendation_label(recommendation, format_names)}</b>",
+            prose(recommendation.description_he),
+        ]
+        lines.extend(
+            f"\u2022 <b>{prose(detail.label_he)}:</b> {prose(detail.value)}"
+            for detail in recommendation.details
+        )
+        lines.extend(
+            f"<i>\u05d0\u05d9-\u05d5\u05d3\u05d0\u05d5\u05ea:</i> {prose(note)}"
+            for note in recommendation.uncertainty_notes
+        )
+        blocks.append("\n".join(lines))
+    if not result.recommendations:
+        blocks.append(
+            "\u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d5 \u05d4\u05de\u05dc\u05e6\u05d5\u05ea."
+        )
+    if result.cautions:
+        blocks.append(
+            "\n".join(
+                [
+                    "<b>\u26a0\ufe0f \u05d0\u05d6\u05d4\u05e8\u05d5\u05ea</b>",
+                    *(f"\u2022 {prose(caution.description_he)}" for caution in result.cautions),
+                ]
+            )
+        )
+    if source_url is not None and _is_safe_source_url(source_url):
+        blocks.append(
+            f'\U0001f3ac <a href="{escape(source_url)}">'
+            "\u05dc\u05e1\u05e8\u05d8\u05d5\u05df \u05d4\u05de\u05e7\u05d5\u05e8\u05d9</a>"
+        )
+    blocks.append(f"<i>{prose(_READER_NOTE)}</i>")
+    return "\n\n".join(blocks)
 
 
 def _is_safe_source_url(value: str) -> bool:
@@ -155,17 +220,7 @@ def _render_reader_content(
     if result.recommendations:
         lines.append('<ol dir="rtl">')
     for number, recommendation in enumerate(result.recommendations, start=1):
-        name = recommendation.name or (
-            "\u05d0\u05d5\u05db\u05dc"
-            if recommendation.category == "restaurant"
-            else "\u05d4\u05de\u05dc\u05e6\u05d4 \u05dc\u05dc\u05d0 \u05e9\u05dd"
-        )
-        icon = (
-            _MEANING_ICONS[recommendation.reader_icon]
-            if recommendation.reader_icon is not None
-            else _ICONS.get(recommendation.category, "\U0001f4cc")
-        )
-        name_label = f"{icon} {format_names(name)}"
+        name_label = _recommendation_label(recommendation, format_names)
         if html_headings:
             marker = f'<bdi class="recommendation-number" dir="ltr">{number}.</bdi>'
             name_label = f"{marker} {name_label}"

@@ -556,6 +556,100 @@ cases. Budget 12 requests without replays. The first admitted reserved run
 locks the retrospective set, even if interrupted. It cannot establish unseen
 generalization. The reports do not score semantic quality or select a winner.
 
+## Private Telegram bot (PowerShell)
+
+The bot runs on your PC and receives messages through Telegram long polling.
+It needs no public endpoint or webhook. Approved users send a supported public
+Instagram, TikTok, or Facebook video link in a private chat. The bot downloads
+the video, runs the same extraction as `extract` with its defaults, and sends
+the Hebrew reply to the same chat. The reply uses the `final-reply.md` reader
+layout as Telegram formatting and omits evidence identifiers. The run folder
+keeps the cited `reply.txt` and the evidence files. It processes one link at a time across all
+users. If a link arrives while a job runs, the bot replies that it is busy and
+does not queue the link.
+
+Before the first run, complete the `extract` setup in
+**Extraction and re-interpretation**. Then do these steps:
+
+1. In Telegram, send `/newbot` to `@BotFather` and keep the token private.
+   Optionally send `/setjoingroups` and select **Disable**. The bot ignores
+   groups in all cases.
+2. Install the Telegram extra:
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m pip install -e '.[telegram]'
+   ```
+
+3. Save the token as a user environment variable. This prompt hides the token
+   and keeps it out of the command history:
+
+   ```powershell
+   $secure = Read-Host "Telegram bot token" -AsSecureString
+   [Environment]::SetEnvironmentVariable('TELEGRAM_BOT_TOKEN', [System.Net.NetworkCredential]::new('', $secure).Password, 'User')
+   Remove-Variable secure
+   ```
+
+   Restart VS Code or open a new PowerShell window so that the variable is visible.
+4. Approve yourself as an admin. Admins approve access requests in Telegram.
+   To find your numeric ID, message `@userinfobot`.
+
+   ```powershell
+   .\.venv\Scripts\reels-to-text-bot.exe allow add 123456789 --admin
+   ```
+
+5. Start the bot from the repository root:
+
+   ```powershell
+   .\.venv\Scripts\reels-to-text-bot.exe run
+   ```
+
+To let a friend in, ask them to open the bot and send `/start`. Every admin
+gets a message with the friend's name, username, and ID, and with **✅ אישור**
+(approve) and **❌ דחייה** (deny) buttons. The first admin decision applies:
+the bot saves it, tells the friend, and removes the buttons from every admin's
+copy. Admins are notified once per request. More messages from a pending user
+get a "still pending" reply, and messages from a denied user are ignored. Only
+an admin on the current allowlist can decide. If no admin is configured or
+reachable, the bot logs the request with the `allow add` command in the console.
+Pending requests do not survive a restart, so the user sends `/start` again.
+
+You can also manage users on the PC. Changes apply to the next message without
+a restart:
+
+```powershell
+.\.venv\Scripts\reels-to-text-bot.exe allow add 987654321
+.\.venv\Scripts\reels-to-text-bot.exe allow add 987654321 --admin
+.\.venv\Scripts\reels-to-text-bot.exe allow remove 987654321
+.\.venv\Scripts\reels-to-text-bot.exe allow list
+```
+
+`allow add` also clears a denial. `allow remove` also removes admin status.
+`allow list` marks admins and denied IDs.
+
+The allowlist is `.tools\telegram-allowed-users.json`, which Git ignores. It
+holds `users`, `admins`, and `denied` lists. The commands never read the token.
+The bot does not start if the token is missing or the allowlist is missing,
+invalid, or has no users. If the allowlist becomes invalid while the bot runs,
+the bot rejects all messages until you correct it.
+
+`/start` and `/help` explain remote processing: the bot sends the link to
+SoClip, and selected speech, subtitles, post description, and frames can go to
+Copilot. The bot keeps the token out of Telegram messages and its log output.
+
+The bot reports failures without presenting them as empty results:
+
+- An unsupported link gets an explanation and is not fetched.
+- A failed download gets a neutral message. SoClip does not report whether a
+  post is private, so the bot does not claim that it is. The bot never uses
+  browser sessions or login access. For a video that you can access, save it on
+  the PC and run `reels-to-text extract` on the local file.
+- A failure after download gets a separate extraction-failure message. Details
+  stay in the local console.
+
+To stop the bot, press Ctrl+C. If a job is active, the bot waits for it to
+finish and sends the reply. Press Ctrl+C again to stop immediately without a
+reply. A stopped job does not resume after a restart, so send the link again.
+
 ## Extraction and re-interpretation
 
 Complete the local speech-model setup and enable FFmpeg as described below.
