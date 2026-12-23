@@ -253,6 +253,18 @@ def test_targeted_validation_schedules_name_lookup_for_unnamed_timed_recommendat
     assert candidate.recommendation_index == 1
     assert candidate.cue_refs[0].evidence_id == "speech-1"
     assert TARGETED_MISSING_NAME_NOTE in validated.draft.recommendations[0].uncertainty_notes
+    general_draft = validated.draft.model_dump()
+    general_draft["recommendations"][0].update(
+        is_general=True,
+        title_he="\u05d0\u05d5\u05db\u05dc \u05e8\u05d7\u05d5\u05d1",
+        uncertainty_notes=[],
+    )
+    general = validate_targeted_response(
+        json.dumps({"draft": general_draft, "gap_candidates": [candidate.model_dump()]}), bundle
+    )
+    assert general.gap_candidates == []
+    assert general.rejected_candidate_count == 1
+    assert general.draft.recommendations[0].uncertainty_notes == []
 
 
 def test_targeted_name_resolution_requires_its_selected_frame(bundle_payload):
@@ -297,6 +309,10 @@ def test_targeted_name_resolution_requires_its_selected_frame(bundle_payload):
                 {
                     "candidate_id": "name-001",
                     "answer_he": "Cafe Kafe",
+                    "bilingual_name": {
+                        "hebrew": "\u05e7\u05e4\u05d4 \u05e7\u05e4\u05d4",
+                        "english": "Cafe Kafe",
+                    },
                     "evidence_refs": [{"evidence_id": "label-frame", "timestamp_seconds": 3.0}],
                 }
             ]
@@ -323,8 +339,20 @@ def test_targeted_name_resolution_requires_its_selected_frame(bundle_payload):
     recommendation = result.recommendations[0]
     assert matched
     assert recommendation.name == "Cafe Kafe"
+    assert result.bilingual_names[0].english == recommendation.name
     assert TARGETED_MISSING_NAME_NOTE not in recommendation.uncertainty_notes
     assert any(ref.evidence_id == "label-frame" for ref in recommendation.evidence_refs)
+    unrelated = json.loads(response)
+    unrelated["resolutions"][0]["bilingual_name"]["english"] = "Harbor Cafe"
+    with pytest.raises(ResultValidationError, match="unrelated name"):
+        validate_targeted_resolutions(
+            json.dumps(unrelated),
+            draft,
+            [candidate],
+            bundle,
+            [bundle.evidence[-1]],
+            frame_ids_by_candidate={"name-001": ["label-frame"]},
+        )
 
 
 def test_targeted_visual_resolution_merges_only_frame_supported_answers(bundle_payload):

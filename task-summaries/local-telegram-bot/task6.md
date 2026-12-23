@@ -25,3 +25,9 @@ New tests cover the layout, HTML escaping of `<` and `&`, absent evidence identi
 ## Checkpoint
 
 Subtask 6.1 is complete. 18 of 18 tasks are complete overall. Next, do a live run, then review and archive the change.
+
+## Follow-up: Bangkok reel feedback
+
+The CLI and reader layouts now use descriptive Hebrew titles for general tips, without treating them as unnamed venues. Recommendations for a specific but unidentified place keep their uncertainty. The CLI and Telegram show conventional English spellings in parentheses for identified names when available. These spellings are model suggestions, not live web verification.
+
+The saved Bangkok attempt submitted 21 of 40 possible frames. It offered neighboring title cards for two separate recommendations. OCR suggestions no longer replace nearby cue frames; the selector keeps both within the same submission limit. A local replay of the saved candidates selected 37 frames. The replay verified selection, not a new provider response.

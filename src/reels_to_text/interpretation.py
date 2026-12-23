@@ -10,6 +10,7 @@ from reels_to_text.models import (
     TARGETED_CAPTURE_LIMIT,
     TARGETED_CUE_LIMIT,
     TARGETED_DETAIL_LIMIT,
+    BilingualName,
     Citation,
     Contract,
     DescriptionOrigin,
@@ -110,12 +111,27 @@ def interpretation_instructions(*, evidence_matching: bool = False) -> str:
         + association_grounding
         + "Do not invent missing names, addresses, branches, "
         "prices, locations, or other details; omit unsupported optional details. "
-        "If no reliable name is available, set name to null and explain the uncertainty in "
+        "For a general tip or activity that does not refer to a specific place or product, "
+        "set is_general to true and name to null. Give it a short, informative Hebrew title_he "
+        "(for example, 'Rooftop bars' or 'Night markets' in Hebrew); do not add missing-name "
+        "uncertainty or request a visual name search for a general recommendation. Keep "
+        "independently recommended activities and travel areas separate, even when they appear "
+        "in the same sentence. A named district or river can itself be the recommended area "
+        "without a named venue. Do not turn a noisy transition or an ambiguous time expression "
+        "into a location. Avoid repeating the same fact in both the description and details. "
+        "If a specific subject has no reliable name, set name to null, supply a short Hebrew "
+        "title_he describing the subject, and explain the real uncertainty in "
         "uncertainty_notes; include the exact note "
         f"'{TARGETED_MISSING_NAME_NOTE}' so it can be removed if a selected frame confirms the "
         "name. Do not turn garbled transcription into a confident proper name. "
-        "Preserve evidenced source spellings of names, including English "
-        "names; do not invent translations or transliterations. "
+        "Preserve evidenced source spellings of names. For each confidently identified foreign "
+        "proper name, include its Hebrew display form and conventional English spelling in "
+        "bilingual_names, even when English isn't in the source. Match one of those forms "
+        "to the spelling used in the title or prose; use separate pairs for separate names. "
+        "Keep spelling enrichment separate from identification: use model knowledge only to "
+        "spell an already grounded identity, not to invent or guess a specific place. Prefer "
+        "clearly readable title cards or subtitles over phonetic ASR spellings when they refer "
+        "to the same subject. Do not translate general activity titles into English. "
         "Attribute creator claims to the video or supplied post description, according to "
         "their supporting evidence, rather than presenting prices, hours, addresses, or other "
         "claims as externally verified or current business facts. Keep detail attribution as "
@@ -131,7 +147,7 @@ def interpretation_instructions(*, evidence_matching: bool = False) -> str:
         "Include a concise Hebrew per-reel summary with supporting evidence_refs and separate "
         "evidence-cited cautions. In the initial targeted request, return one JSON object with "
         "`draft` and `gap_candidates`; the draft must use text/description evidence only. "
-        "An unnamed recommendation with a timed speech/subtitle citation is an eligible "
+        "An unnamed specific recommendation with a timed speech/subtitle citation is an eligible "
         "visual name gap, even if the spoken text does not say that the name is missing. "
         "Use gap_kind='name' for such a gap. "
         "Propose only a specific, actionable visual question that can change what the reader "
@@ -181,6 +197,7 @@ class TargetedVisualResolution(Contract):
     candidate_id: Text
     answer_he: Text | None = None
     evidence_refs: list[EvidenceReference] = Field(default_factory=list, max_length=8)
+    bilingual_name: BilingualName | None = None
 
 
 class TargetedVisualResolutionEnvelope(Contract):
@@ -374,7 +391,9 @@ def validate_targeted_response(raw: str, bundle: EvidenceBundle) -> ValidatedTar
         missing_label = " ".join(candidate.missing_detail_label_he.casefold().split())
         is_name_gap = candidate.gap_kind == "name"
         if is_name_gap and (
-            recommendation.name is not None or candidate.recommendation_index in covered_names
+            recommendation.is_general
+            or recommendation.name is not None
+            or candidate.recommendation_index in covered_names
         ):
             rejected += 1
             continue
@@ -437,7 +456,7 @@ def validate_targeted_response(raw: str, bundle: EvidenceBundle) -> ValidatedTar
     for index, recommendation in enumerate(recommendations, start=1):
         if len(name_candidates) >= TARGETED_CUE_LIMIT:
             break
-        if recommendation.name is not None or index in covered_names:
+        if recommendation.is_general or recommendation.name is not None or index in covered_names:
             continue
         for ref in recommendation.evidence_refs:
             if not isinstance(ref, EvidenceReference) or ref.evidence_id not in text_by_id:
@@ -505,13 +524,14 @@ def validate_targeted_resolutions(
         )
     frame_by_id = {item.id: item for item in selected_frames}
     recommendations = list(draft.recommendations)
+    bilingual_names = list(draft.bilingual_names)
     resolved = False
     for candidate_id, resolution in resolutions.items():
         candidate = expected[candidate_id]
         if resolution.answer_he is None:
-            if resolution.evidence_refs:
+            if resolution.evidence_refs or resolution.bilingual_name is not None:
                 raise ResultValidationError(
-                    f"Unresolved candidate {candidate_id} cannot cite visual evidence."
+                    f"Unresolved candidate {candidate_id} cannot cite frames or add a name."
                 )
             continue
         if not resolution.evidence_refs:
@@ -534,8 +554,19 @@ def validate_targeted_resolutions(
                 )
         recommendation_index = candidate.recommendation_index - 1
         recommendation = recommendations[recommendation_index]
+        pair = resolution.bilingual_name
+        if pair is not None:
+            if candidate.gap_kind != "name" or resolution.answer_he.casefold() not in (
+                pair.hebrew.casefold(),
+                pair.english.casefold(),
+            ):
+                raise ResultValidationError(
+                    f"Candidate {candidate_id} adds a spelling for an unrelated name."
+                )
+            if pair not in bilingual_names:
+                bilingual_names.append(pair)
         if candidate.gap_kind == "name":
-            if recommendation.name is not None:
+            if recommendation.is_general or recommendation.name is not None:
                 raise ResultValidationError(f"Name candidate {candidate_id} cannot replace a name.")
             update = {
                 "name": resolution.answer_he,
@@ -559,7 +590,9 @@ def validate_targeted_resolutions(
             }
         recommendations[recommendation_index] = recommendation.model_copy(update=update)
         resolved = True
-    result = draft.model_copy(update={"recommendations": recommendations})
+    result = draft.model_copy(
+        update={"recommendations": recommendations, "bilingual_names": bilingual_names}
+    )
     visible_bundle = bundle.model_copy(
         deep=True,
         update={

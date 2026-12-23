@@ -2,6 +2,11 @@ import json
 
 import pytest
 
+from reels_to_text.final_reply import (
+    render_final_reply,
+    render_final_reply_html,
+    render_telegram_reply,
+)
 from reels_to_text.interpretation import ResultValidationError
 from reels_to_text.models import EvidenceBundle
 from reels_to_text.rendering import ReplyFormattingError, validate_and_render
@@ -142,12 +147,37 @@ def test_unnamed_and_ambiguous_recommendations_keep_uncertainty_without_guessing
     assert output.result.recommendations[0].name == name
     assert UNCERTAINTY_HE in output.reply_he
     if name is None:
-        assert output.reply_he.startswith(
-            "1. \u05d4\u05de\u05dc\u05e6\u05d4 \u05dc\u05dc\u05d0 \u05e9\u05dd\n"
-        )
+        assert output.reply_he.startswith(f"1. {DESCRIPTION_HE.rstrip('.')}\n")
         assert "Harbor" not in output.reply_he
     else:
         assert name in output.reply_he
+
+
+def test_reply_surfaces_use_context_titles_and_english_place_spellings():
+    payload = _payload()
+    bangkok = "\u05d1\u05e0\u05e7\u05d5\u05e7"
+    rooftops = "\u05d1\u05e8\u05d9\u05dd \u05e2\u05dc \u05d4\u05d2\u05d2"
+    markets = "\u05e9\u05d5\u05d5\u05e7\u05d9 \u05dc\u05d9\u05dc\u05d4"
+    payload["bilingual_names"] = [{"hebrew": bangkok, "english": "Bangkok"}]
+    recommendation = payload["recommendations"][0]
+    recommendation["name"] = bangkok
+    payload["recommendations"].extend(
+        dict(recommendation, name=None, title_he=title, is_general=True)
+        for title in (rooftops, markets)
+    )
+    output = validate_and_render(json.dumps(payload), _bundle())
+    assert f"1. {bangkok} (Bangkok)\n" in output.reply_he
+    assert f"2. {rooftops}\n" in output.reply_he
+    assert f"3. {markets}\n" in output.reply_he
+    telegram = render_telegram_reply(output.result)
+    assert f"{bangkok} (Bangkok)" in telegram
+    assert f"{rooftops}</b>" in telegram
+    assert f"{markets}</b>" in telegram
+    for render in (render_final_reply, render_final_reply_html):
+        reply = render(output.result)
+        assert f'{bangkok} (<bdi dir="ltr">Bangkok</bdi>)' in reply
+        assert f"{rooftops}</strong>" in reply
+        assert f"{markets}</strong>" in reply
 
 
 def test_missing_details_remain_absent_and_source_url_is_preserved():

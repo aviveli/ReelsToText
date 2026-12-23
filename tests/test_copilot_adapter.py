@@ -451,7 +451,7 @@ def test_targeted_extraction_runs_one_bounded_capture_and_one_visual_followup(
     assert lookup["mappings"][0]["candidate_id"] == "gap-001"
 
 
-def test_unnamed_timed_recommendation_uses_local_scan_and_submits_only_matched_frame(
+def test_unnamed_timed_recommendation_submits_ocr_hint_and_nearby_frames(
     sdk, monkeypatch, tmp_path
 ):
     run_directory = _saved_targeted_text_run(tmp_path)
@@ -549,23 +549,23 @@ def test_unnamed_timed_recommendation_uses_local_scan_and_submits_only_matched_f
         for sheet in second_prompt["contact_sheets"]
         for ref in sheet["tiles_in_row_major_order"]
     ]
-    assert [ref["evidence_id"] for ref in sent_refs] == ["label-scan-frame-001"]
     question = second_prompt["targeted_visual_follow_up"]["questions"][0]
-    assert question["sampled_frame_ids"] == ["label-scan-frame-001"]
+    sent_ids = [ref["evidence_id"] for ref in sent_refs]
+    assert "label-scan-frame-001" in sent_ids
+    assert any(frame_id.startswith("targeted-frame-") for frame_id in sent_ids)
+    assert set(question["sampled_frame_ids"]) == set(sent_ids)
     assert question["local_ocr_hints_unverified"] == [
         {"frame_id": "label-scan-frame-001", "text": "Cafe Kafe"}
     ]
-    assert question["sampled_tiles"][0]["tile_number"] == 1
+    assert len(question["sampled_tiles"]) == len(sent_ids)
     assert question["label_scan_found_no_matching_name"] is False
     assert output.result.recommendations[0].name == "Cafe Kafe"
     lookup = json.loads((output.attempt_directory / "targeted-lookup.json").read_text("utf-8"))
     assert lookup["ocr"]["status"] == "completed"
-    assert lookup["ocr"]["selected_frame_ids_by_candidate"] == {
-        "unnamed-1": ["label-scan-frame-001"]
-    }
+    assert set(lookup["ocr"]["selected_frame_ids_by_candidate"]["unnamed-1"]) == set(sent_ids)
     captured_ids = {frame["id"] for frame in lookup["frames"]}
     assert "label-scan-frame-001" in captured_ids
-    assert lookup["submitted_frame_ids"] == ["label-scan-frame-001"]
+    assert lookup["submitted_frame_ids"] == sent_ids
 
 
 @pytest.mark.parametrize(("sign_text", "resolved"), [("EXIT A", True), ("SHOP B", False)])

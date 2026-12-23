@@ -5,7 +5,7 @@ from collections.abc import Callable
 from html import escape
 from urllib.parse import urlsplit
 
-from reels_to_text.models import BilingualName, ExtractionResult
+from reels_to_text.models import BilingualName, ExtractionResult, Recommendation
 
 FINAL_REPLY_FILENAME = "final-reply.md"
 FINAL_REPLY_HTML_FILENAME = "final-reply.html"
@@ -68,11 +68,13 @@ _READER_NOTE = (
 )
 
 
-def _name_formatter(
+def name_formatter(
     names: list[BilingualName],
     english_markup: Callable[[str], str] = lambda english: (
         f'<bdi dir="ltr">{escape(english)}</bdi>'
     ),
+    *,
+    text_markup: Callable[[str], str] = escape,
 ) -> Callable[[str], str]:
     spellings: dict[str, set[tuple[str, str]]] = {}
     for name in names:
@@ -91,7 +93,7 @@ def _name_formatter(
         if all(len(spellings[side.casefold()]) == 1 for side in pair)
     }
     if not unique:
-        return escape
+        return text_markup
     existing_pairs = [
         rf"{re.escape(hebrew)}\s*\({re.escape(english)}\)"
         for hebrew, english in set(unique.values())
@@ -109,15 +111,15 @@ def _name_formatter(
         parts = []
         end = 0
         for match in pattern.finditer(text):
-            parts.append(escape(text[end : match.start()]))
+            parts.append(text_markup(text[end : match.start()]))
             pair = unique.get(match["name"].casefold())
             if pair is None:
-                parts.append(escape(match[0]))
+                parts.append(text_markup(match[0]))
             else:
                 hebrew, english = pair
-                parts.append(f"{escape(match['prefix'] + hebrew)} ({english_markup(english)})")
+                parts.append(f"{text_markup(match['prefix'] + hebrew)} ({english_markup(english)})")
             end = match.end()
-        parts.append(escape(text[end:]))
+        parts.append(text_markup(text[end:]))
         return "".join(parts)
 
     return format_names
@@ -127,18 +129,23 @@ def render_final_reply(result: ExtractionResult, *, source_url: str | None = Non
     return _render_reader_content(result, source_url=source_url, html_headings=False)
 
 
-def _recommendation_label(recommendation, format_names: Callable[[str], str]) -> str:
-    name = recommendation.name or (
-        "\u05d0\u05d5\u05db\u05dc"
-        if recommendation.category == "restaurant"
-        else "\u05d4\u05de\u05dc\u05e6\u05d4 \u05dc\u05dc\u05d0 \u05e9\u05dd"
-    )
+def recommendation_title(recommendation: Recommendation) -> str:
+    if title := recommendation.name or recommendation.title_he:
+        return " ".join(title.split())
+    words = recommendation.description_he.split()
+    excerpt = " ".join(words[:8]).rstrip(".,:;")
+    return f"{excerpt}\u2026" if len(words) > 8 else excerpt
+
+
+def _recommendation_label(
+    recommendation: Recommendation, format_names: Callable[[str], str]
+) -> str:
     icon = (
         _MEANING_ICONS[recommendation.reader_icon]
         if recommendation.reader_icon is not None
         else _ICONS.get(recommendation.category, "\U0001f4cc")
     )
-    return f"{icon} {format_names(name)}"
+    return f"{icon} {format_names(recommendation_title(recommendation))}"
 
 
 def render_telegram_reply(result: ExtractionResult, *, source_url: str | None = None) -> str:
@@ -147,7 +154,7 @@ def render_telegram_reply(result: ExtractionResult, *, source_url: str | None = 
     Blocks are separated by blank lines and every line closes its own tags, so the
     text can be split at line boundaries without breaking the markup.
     """
-    format_names = _name_formatter(result.bilingual_names, escape)
+    format_names = name_formatter(result.bilingual_names, escape)
 
     def prose(text: str) -> str:
         return format_names(" ".join(text.split()))
@@ -208,7 +215,7 @@ def _is_safe_source_url(value: str) -> bool:
 def _render_reader_content(
     result: ExtractionResult, *, source_url: str | None, html_headings: bool
 ) -> str:
-    format_names = _name_formatter(result.bilingual_names)
+    format_names = name_formatter(result.bilingual_names)
 
     def _prose(text: str) -> str:
         return format_names(" ".join(text.split()))
