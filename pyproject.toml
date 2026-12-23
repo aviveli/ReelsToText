@@ -23,6 +23,9 @@ copilot = [
     "microsoft-copilot-sdk==2.0.3",
     "Pillow>=11,<13",
 ]
+telegram = [
+    "python-telegram-bot>=22,<23",
+]
 dev = [
     "pytest>=8",
     "ruff>=0.11",
@@ -30,6 +33,7 @@ dev = [
 
 [project.scripts]
 reels-to-text = "reels_to_text.cli:main"
+reels-to-text-bot = "reels_to_text.telegram_bot:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

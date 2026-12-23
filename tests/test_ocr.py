@@ -169,9 +169,55 @@ def test_frame_selection_prefers_matched_scan_and_keeps_cue_fallbacks():
             text_by_frame={"scan-1": "Cafe Kafe", "cue-2a": "Park Cafe"},
         ),
     )
-    assert [frame.id for frame in selection.frames] == ["scan-1", "cue-2a", "cue-2b"]
+    assert [frame.id for frame in selection.frames] == ["cue-1", "scan-1", "cue-2a", "cue-2b"]
     assert selection.record.selected_frame_ids_by_candidate == {
-        "name-1": ["scan-1"],
+        "name-1": ["scan-1", "cue-1"],
         "name-2": ["cue-2a", "cue-2b"],
     }
     assert selection.record.fallback_candidate_ids == ["name-2"]
+
+
+def test_frame_budget_preserves_a_cue_window_for_every_name_alongside_ocr_hints():
+    candidates = [_name_candidate(f"name-{i}", i, i * 10.0) for i in range(1, 9)]
+    frames = []
+    mappings = []
+    for candidate in candidates:
+        anchor = candidate.cue_refs[0].timestamp_seconds
+        for offset in range(-4, 5):
+            frame = _frame(f"{candidate.candidate_id}-cue-{offset}", anchor + offset)
+            frames.append(frame)
+            mappings.append(
+                TargetedFrameMapping(
+                    frame_id=frame.id,
+                    cue_id="speech-1",
+                    candidate_id=candidate.candidate_id,
+                    requested_timestamp_seconds=frame.timestamp_seconds,
+                    actual_timestamp_seconds=frame.timestamp_seconds,
+                    window_start_seconds=anchor - 4,
+                    window_end_seconds=anchor + 4,
+                )
+            )
+    hint = _frame("scan-1", 7.0)
+    frames.append(hint)
+    mappings.append(
+        TargetedFrameMapping(
+            frame_id=hint.id,
+            cue_id=LABEL_SCAN_CUE_ID,
+            candidate_id="name-1",
+            requested_timestamp_seconds=7.0,
+            actual_timestamp_seconds=7.0,
+            window_start_seconds=0.0,
+            window_end_seconds=90.0,
+        )
+    )
+    selection = select_named_frames(
+        frames,
+        mappings,
+        candidates,
+        LocalOcrResult(status="completed", text_by_frame={hint.id: "Cafe Kafe"}),
+    )
+    assert len(selection.frames) == 40
+    by_candidate = selection.record.selected_frame_ids_by_candidate
+    assert hint.id in by_candidate["name-1"]
+    for candidate in candidates:
+        assert f"{candidate.candidate_id}-cue-0" in by_candidate[candidate.candidate_id]

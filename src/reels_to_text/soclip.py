@@ -252,6 +252,14 @@ def _soclip_api_key() -> str:
     return key
 
 
+class PrivateContentError(MediaStageError):
+    """The provider reliably reported private or login-required content.
+
+    SoClip currently documents no such signal, so acquisition never raises this yet;
+    ambiguous failures stay generic rather than being reported as private.
+    """
+
+
 def download_social_video(
     source_url: str, output: Path, *, use_provider_description: bool
 ) -> tuple[Path, Path | None]:

@@ -146,6 +146,8 @@ class RecommendationCaution(Contract):
 
 class Recommendation(Contract):
     name: Text | None
+    title_he: Text | None = None
+    is_general: bool = False
     category: Text
     description_he: Text
     evidence_refs: References
@@ -172,6 +174,10 @@ class Recommendation(Contract):
 
     @model_validator(mode="after")
     def check_unnamed_uncertainty(self) -> Self:
+        if self.is_general:
+            if self.name is not None or self.title_he is None:
+                raise ValueError("A general recommendation needs a title, not a proper name.")
+            return self
         if self.name is None and not self.uncertainty_notes:
             raise ValueError("An unnamed recommendation must explain its uncertainty.")
         return self

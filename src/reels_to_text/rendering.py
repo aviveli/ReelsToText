@@ -1,5 +1,6 @@
 """Validated Hebrew replies, without converting invalid output into empty extraction."""
 
+from reels_to_text.final_reply import name_formatter, recommendation_title
 from reels_to_text.interpretation import InterpretationError, validate_result
 from reels_to_text.models import (
     Citation,
@@ -32,7 +33,6 @@ _DESCRIPTION = _SOURCE_LABELS["post_description"]
 _ACCORDING_TO = "\u05dc\u05e4\u05d9"
 _SOURCES = "\u05de\u05e7\u05d5\u05e8\u05d5\u05ea"
 _UNCERTAINTY = "\u05d0\u05d9-\u05d5\u05d3\u05d0\u05d5\u05ea"
-_UNNAMED = "\u05d4\u05de\u05dc\u05e6\u05d4 \u05dc\u05dc\u05d0 \u05e9\u05dd"
 _EMPTY = (
     "\u05dc\u05d0 \u05e0\u05de\u05e6\u05d0\u05d5 \u05d4\u05de\u05dc\u05e6\u05d5\u05ea "
     "\u05d7\u05d9\u05d5\u05d1\u05d9\u05d5\u05ea \u05d1\u05e8\u05d0\u05d9\u05d5\u05ea "
@@ -143,6 +143,7 @@ def validate_and_render(
     """Validate first, then render names, claims, uncertainty, and actual citation types."""
     result = validate_result(raw, bundle)
     evidence_by_id = {item.id: item for item in bundle.evidence}
+    format_names = name_formatter(result.bilingual_names, str, text_markup=str)
 
     def citations(refs: list[Citation]) -> str:
         labels = []
@@ -167,7 +168,7 @@ def validate_and_render(
         _require_hebrew(recommendation.description_he, "description_he")
         lines.extend(
             [
-                f"{index}. {recommendation.name if recommendation.name is not None else _UNNAMED}",
+                f"{index}. {format_names(recommendation_title(recommendation))}",
                 f"{_attribution(recommendation.evidence_refs)}: {recommendation.description_he}",
                 f"{_SOURCES}: {citations(recommendation.evidence_refs)}",
             ]

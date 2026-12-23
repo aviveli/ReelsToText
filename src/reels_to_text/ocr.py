@@ -312,7 +312,7 @@ def select_named_frames(
     candidates: list[TargetedVisualGap],
     ocr: LocalOcrResult,
 ) -> TargetedFrameSelection:
-    """Select OCR-positive name frames; keep cue-window frames as a bounded fallback."""
+    """Keep OCR hints and their cue-window alternatives within the submission budget."""
     frame_by_id = {frame.id: frame for frame in frames}
     candidate_by_id = {candidate.candidate_id: candidate for candidate in candidates}
     frames_by_candidate: dict[str, list[str]] = {}
@@ -344,21 +344,21 @@ def select_named_frames(
     name_candidates = {
         candidate.candidate_id for candidate in candidates if candidate.gap_kind == "name"
     }
+    scan_frame_ids = {
+        mapping.frame_id for mapping in mappings if mapping.cue_id == LABEL_SCAN_CUE_ID
+    }
     scan_options = sorted(
         (
             (candidate_id, frame_id)
             for candidate_id in name_candidates
             for frame_id in frames_by_candidate.get(candidate_id, [])
-            if frame_id in labels
-            and any(
-                mapping.frame_id == frame_id and mapping.cue_id == LABEL_SCAN_CUE_ID
-                for mapping in mappings
-            )
+            if frame_id in labels and frame_id in scan_frame_ids
         ),
         key=lambda option: (
             distance(*option),
             -len(labels[option[1]].split()),
             -sum(map(len, labels[option[1]].split())),
+            option,
         ),
     )
     selected_by_candidate: dict[str, list[str]] = {}
@@ -379,31 +379,34 @@ def select_named_frames(
         claimed_labels.append(labels[frame_id])
 
     fallback_ids: list[str] = []
+    window_ids: dict[str, list[str]] = {}
     for candidate in candidates:
         candidate_id = candidate.candidate_id
         own = frames_by_candidate.get(candidate_id, [])
         if candidate.gap_kind != "name":
             selected_by_candidate[candidate_id] = own
-        elif candidate_id not in selected_by_candidate:
-            fallback_ids.append(candidate_id)
-            selected_by_candidate[candidate_id] = [
-                frame_id for frame_id in own if not is_claimed(frame_id)
+        else:
+            if candidate_id not in selected_by_candidate:
+                fallback_ids.append(candidate_id)
+            window_ids[candidate_id] = [
+                frame_id for frame_id in own if frame_id not in scan_frame_ids
             ]
+            selected_by_candidate.setdefault(candidate_id, []).extend(window_ids[candidate_id])
 
     def submitted_ids() -> set[str]:
         return always_selected.union(*selected_by_candidate.values())
 
     while len(submitted_ids()) > TARGETED_FRAME_LIMIT:
         trimmable = [
-            candidate_id
-            for candidate_id in fallback_ids
-            if len(selected_by_candidate[candidate_id]) > 1
+            candidate_id for candidate_id, windows in window_ids.items() if len(windows) > 1
         ]
         if not trimmable:
             raise ValueError("Targeted frames exceed the submission limit.")
-        candidate_id = max(trimmable, key=lambda item: len(selected_by_candidate[item]))
-        ids = selected_by_candidate[candidate_id]
-        ids.remove(max(ids, key=lambda frame_id: distance(candidate_id, frame_id)))
+        candidate_id = max(trimmable, key=lambda item: len(window_ids[item]))
+        windows = window_ids[candidate_id]
+        frame_id = max(windows, key=lambda frame_id: distance(candidate_id, frame_id))
+        windows.remove(frame_id)
+        selected_by_candidate[candidate_id].remove(frame_id)
 
     selected_ids = submitted_ids()
     selected_frames = [frame for frame in frames if frame.id in selected_ids]
